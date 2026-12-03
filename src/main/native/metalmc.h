@@ -7,7 +7,7 @@
 
 // Bump this together with MetalNative.ABI_VERSION whenever a native signature changes,
 // so a stale .dylib is detected instead of crashing.
-#define METALMC_ABI_VERSION 13
+#define METALMC_ABI_VERSION 15
 
 #define JNI_FN(name) Java_dev_tz4i_metalmc_MetalNative_##name
 

@@ -11,11 +11,19 @@
 // Orientation: Metal writes row 0 at the TOP of the image; GL treats row 0 as the BOTTOM.
 // The GL composite shader flips Y when sampling.
 //
-// Translucent terrain (water, glass, ...) is drawn later in the frame, after OpenGL has drawn entities:
-//   glDepthIn:  R32Float, OpenGL's depth buffer (terrain + entities) copied in by OpenGL, Y-flipped so
-//               that Metal reads it with plain pixel coordinates. Loaded into Metal's depth buffer first.
+// Translucent terrain (water, glass, ...) is drawn later in the frame, after OpenGL has drawn entities.
+// It only touches the screen rectangle covered by visible translucent sections (computed by Java):
+//   glDepthIn:  R32Float, OpenGL's depth buffer (terrain + entities) copied in by OpenGL inside the
+//               rectangle, Y-flipped so that Metal reads it with plain pixel coordinates. Each translucent
+//               fragment is discarded if OpenGL's depth there is nearer (an entity in front).
 //   transColor: BGRA8, the blended translucent layer (premultiplied; transparent where nothing was drawn)
 //   transDepth: R32Float, the depth of the nearest translucent surface (1.0 where none)
+// The pass reuses the opaque pass's depth buffer and renders into private (compressed) textures. A compute
+// pass then copies only the 16x16 tiles that really contain translucent pixels into transColor/transDepth
+// and writes tileMask (one float per tile, 1 = copied this frame), which OpenGL's composite uses to skip
+// everything else. Writing uncompressed IOSurfaces costs ~0.55 ms per full-screen pass at 2560x1440, so
+// copying only covered tiles is what keeps the translucent pass cheap.
+//   tileMask: R32Float, ceil(width/16) x ceil(height/16)
 //
 // Double buffering: there are two MMCTargets (all the images above + a lightmap). Frame N draws into
 // target N % 2, so Metal never overwrites the images OpenGL may still be reading from the previous frame.
@@ -69,11 +77,13 @@ static const NSUInteger kMaxPendingAtlasBytes = 64u * 1024u * 1024u;
 @property(nonatomic, strong) id<MTLTexture> glDepthIn;
 @property(nonatomic, strong) id<MTLTexture> transColor;
 @property(nonatomic, strong) id<MTLTexture> transDepthOut;
+@property(nonatomic) IOSurfaceRef tileMaskSurface;        // R32Float, one texel per 16x16 tile
+@property(nonatomic, strong) id<MTLTexture> tileMask;
 @end
 
 @implementation MMCTarget
 - (void)dealloc {
-    IOSurfaceRef surfaces[] = { _surface, _depthSurface, _glDepthSurface, _transSurface, _transDepthSurface };
+    IOSurfaceRef surfaces[] = { _surface, _depthSurface, _glDepthSurface, _transSurface, _transDepthSurface, _tileMaskSurface };
     for (size_t i = 0; i < sizeof(surfaces) / sizeof(surfaces[0]); i++) {
         if (surfaces[i] != NULL) {
             CFRelease(surfaces[i]);
@@ -83,6 +93,7 @@ static const NSUInteger kMaxPendingAtlasBytes = 64u * 1024u * 1024u;
 @end
 
 static const int kTargetCount = 2;
+static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.metal and TILE_SIZE in composite.fsh
 
 @interface MMCFrame : NSObject
 @property(nonatomic, strong) id<MTLDevice> device;
@@ -90,10 +101,12 @@ static const int kTargetCount = 2;
 @property(nonatomic, strong) id<MTLRenderPipelineState> solidPipeline;   // fragment shader without discard
 @property(nonatomic, strong) id<MTLRenderPipelineState> cutoutPipeline;  // fragment shader with alpha test
 @property(nonatomic, strong) id<MTLRenderPipelineState> translucentPipeline;  // premultiplied alpha blending
-@property(nonatomic, strong) id<MTLRenderPipelineState> depthLoadPipeline;    // copies glDepthIn into the depth buffer
-@property(nonatomic, strong) id<MTLDepthStencilState> depthAlwaysWrite;
+@property(nonatomic, strong) id<MTLComputePipelineState> tileCopyPipeline;    // translucent tile copy-out
+@property(nonatomic, strong) id<MTLTexture> transPrivColor;  // private BGRA8, translucent layer before copy-out
+@property(nonatomic, strong) id<MTLTexture> transPrivDepth;  // private R32Float, translucent depth before copy-out
 @property(nonatomic, strong) id<MTLDepthStencilState> depthLessEqualWrite;
-@property(nonatomic, strong) id<MTLTexture> depth;        // Depth32Float, private; shared by both targets (same queue)
+@property(nonatomic, strong) id<MTLTexture> depth;        // Depth32Float, private; written by the opaque pass and
+                                                          // reused by the translucent pass of the same frame
 @property(nonatomic, strong) id<MTLTexture> blockAtlas;   // RGBA8, mipmapped copy of Minecraft's block atlas
 @property(nonatomic, strong) id<MTLBuffer> quadIndices;   // 0,1,2, 2,3,0 per quad (uint32)
 // Animated-texture updates waiting for the next draw, applied with a blit at the start of that
@@ -215,24 +228,16 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
             }
         }
 
-        // Depth-load pass for translucent terrain: a full-screen triangle that writes OpenGL's depth
-        // (glDepthIn) into the depth buffer. It writes no color.
-        MTLRenderPipelineDescriptor *loadDesc = [MTLRenderPipelineDescriptor new];
-        loadDesc.label = @"metalmc depth load";
-        loadDesc.vertexFunction = [library newFunctionWithName:@"fullscreen_vertex"];
-        loadDesc.fragmentFunction = [library newFunctionWithName:@"depth_load_fragment"];
-        if (loadDesc.vertexFunction == nil || loadDesc.fragmentFunction == nil) {
-            mmc_throw(env, @"Metal shader is missing fullscreen_vertex or depth_load_fragment");
+        id<MTLFunction> tileCopy = [library newFunctionWithName:@"translucent_tile_copy"];
+        id<MTLComputePipelineState> tileCopyPipeline = tileCopy
+            ? [device newComputePipelineStateWithFunction:tileCopy error:&error] : nil;
+        if (tileCopyPipeline == nil) {
+            mmc_throw(env, [NSString stringWithFormat:@"Metal tile copy pipeline failed: %@",
+                            error ? error.localizedDescription : @"translucent_tile_copy not found"]);
             return 0;
         }
-        loadDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-        loadDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
-        loadDesc.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
-        loadDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
-        loadDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-        id<MTLRenderPipelineState> depthLoad = [device newRenderPipelineStateWithDescriptor:loadDesc error:&error];
-        if (depthLoad == nil) {
-            mmc_throw(env, [NSString stringWithFormat:@"Metal depth load pipeline failed: %@", error.localizedDescription]);
+        if (tileCopyPipeline.maxTotalThreadsPerThreadgroup < kTileSize * kTileSize) {
+            mmc_throw(env, @"GPU does not support 16x16 threadgroups for the tile copy");
             return 0;
         }
 
@@ -249,12 +254,8 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         frame.solidPipeline = pipelines[0];
         frame.cutoutPipeline = pipelines[1];
         frame.translucentPipeline = pipelines[2];
-        frame.depthLoadPipeline = depthLoad;
+        frame.tileCopyPipeline = tileCopyPipeline;
         frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
-        MTLDepthStencilDescriptor *always = [MTLDepthStencilDescriptor new];
-        always.depthCompareFunction = MTLCompareFunctionAlways;
-        always.depthWriteEnabled = YES;
-        frame.depthAlwaysWrite = [device newDepthStencilStateWithDescriptor:always];
 
         NSMutableArray<MMCTarget *> *targets = [NSMutableArray array];
         for (int i = 0; i < kTargetCount; i++) {
@@ -290,7 +291,7 @@ static id<MTLTexture> surfaceTexture(id<MTLDevice> device, IOSurfaceRef surface,
                                                                                    width:(NSUInteger)width
                                                                                   height:(NSUInteger)height
                                                                                mipmapped:NO];
-    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     return [device newTextureWithDescriptor:td iosurface:surface plane:0];
 }
 
@@ -327,16 +328,25 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
             id<MTLTexture> glDepthIn = glDepthSurface ? surfaceTexture(frame.device, glDepthSurface, MTLPixelFormatR32Float, width, height) : nil;
             id<MTLTexture> transColor = transSurface ? surfaceTexture(frame.device, transSurface, MTLPixelFormatBGRA8Unorm, width, height) : nil;
             id<MTLTexture> transDepthOut = transDepthSurface ? surfaceTexture(frame.device, transDepthSurface, MTLPixelFormatR32Float, width, height) : nil;
-            if (glDepthIn == nil || transColor == nil || transDepthOut == nil) {
+            jint tilesW = (jint)((width + kTileSize - 1) / kTileSize);
+            jint tilesH = (jint)((height + kTileSize - 1) / kTileSize);
+            IOSurfaceRef tileMaskSurface = createSurface(tilesW, tilesH, 'L00f');
+            id<MTLTexture> tileMask = tileMaskSurface
+                ? surfaceTexture(frame.device, tileMaskSurface, MTLPixelFormatR32Float, tilesW, tilesH) : nil;
+            if (glDepthIn == nil || transColor == nil || transDepthOut == nil || tileMask == nil) {
                 if (glDepthSurface) CFRelease(glDepthSurface);
                 if (transSurface) CFRelease(transSurface);
                 if (transDepthSurface) CFRelease(transDepthSurface);
+                if (tileMaskSurface) CFRelease(tileMaskSurface);
                 mmc_throw(env, [NSString stringWithFormat:@"translucent IOSurface creation failed for %dx%d", width, height]);
                 return;
             }
             if (target.glDepthSurface != NULL) CFRelease(target.glDepthSurface);
             if (target.transSurface != NULL) CFRelease(target.transSurface);
             if (target.transDepthSurface != NULL) CFRelease(target.transDepthSurface);
+            if (target.tileMaskSurface != NULL) CFRelease(target.tileMaskSurface);
+            target.tileMaskSurface = tileMaskSurface;
+            target.tileMask = tileMask;
             target.glDepthSurface = glDepthSurface;
             target.transSurface = transSurface;
             target.transDepthSurface = transDepthSurface;
@@ -368,6 +378,27 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
             target.color = color;
             target.depthOut = depthOut;
         }
+        MTLTextureDescriptor *pc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                       width:(NSUInteger)width
+                                                                                      height:(NSUInteger)height
+                                                                                   mipmapped:NO];
+        pc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        pc.storageMode = MTLStorageModePrivate;
+        MTLTextureDescriptor *pd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                                                                       width:(NSUInteger)width
+                                                                                      height:(NSUInteger)height
+                                                                                   mipmapped:NO];
+        pd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        pd.storageMode = MTLStorageModePrivate;
+        frame.transPrivColor = [frame.device newTextureWithDescriptor:pc];
+        frame.transPrivDepth = [frame.device newTextureWithDescriptor:pd];
+        if (frame.transPrivColor == nil || frame.transPrivDepth == nil) {
+            mmc_throw(env, @"private translucent texture creation failed");
+            return;
+        }
+        frame.transPrivColor.label = @"metalmc translucent color (private)";
+        frame.transPrivDepth.label = @"metalmc translucent depth (private)";
+
         frame.depth = depth;
         frame.width = (NSUInteger)width;
         frame.height = (NSUInteger)height;
@@ -386,7 +417,7 @@ static CGLError attachSurface(CGLContextObj ctx, GLuint texture, IOSurfaceRef su
 }
 
 // Attaches one target's IOSurfaces to GL texture names (GL_TEXTURE_RECTANGLE), in this order:
-// color, depth, glDepthIn, transColor, transDepth.
+// color, depth, glDepthIn, transColor, transDepth, tileMask (the last one is tile-sized).
 // Must be called on the render thread with Minecraft's GL context current.
 // Returns 0 on success, otherwise the CGLError code (or -1 if no GL context is current / bad index).
 // Leaves the GL_TEXTURE_RECTANGLE binding of the active unit as it was.
@@ -405,19 +436,21 @@ JNIEXPORT jint JNICALL JNI_FN(nativeFrameAttachGL)(JNIEnv *env, jclass cls, jlon
         GLint previous = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previous);
         GLsizei w = (GLsizei)frame.width, h = (GLsizei)frame.height;
-        jint names[5];
-        if ((*env)->GetArrayLength(env, glTextures) < 5) {
+        jint names[6];
+        if ((*env)->GetArrayLength(env, glTextures) < 6 || target.tileMaskSurface == NULL) {
             return -1;
         }
-        (*env)->GetIntArrayRegion(env, glTextures, 0, 5, names);
-        IOSurfaceRef surfaces[5] = { target.surface, target.depthSurface, target.glDepthSurface,
-                                     target.transSurface, target.transDepthSurface };
-        BOOL isColor[5] = { YES, NO, NO, YES, NO };
+        (*env)->GetIntArrayRegion(env, glTextures, 0, 6, names);
+        IOSurfaceRef surfaces[6] = { target.surface, target.depthSurface, target.glDepthSurface,
+                                     target.transSurface, target.transDepthSurface, target.tileMaskSurface };
+        BOOL isColor[6] = { YES, NO, NO, YES, NO, NO };
         CGLError err = kCGLNoError;
-        for (int i = 0; i < 5 && err == kCGLNoError; i++) {
+        for (int i = 0; i < 6 && err == kCGLNoError; i++) {
+            GLsizei sw = i == 5 ? (GLsizei)IOSurfaceGetWidth(surfaces[i]) : w;
+            GLsizei sh = i == 5 ? (GLsizei)IOSurfaceGetHeight(surfaces[i]) : h;
             err = isColor[i]
-                ? attachSurface(ctx, (GLuint)names[i], surfaces[i], w, h, GL_RGBA8, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV)
-                : attachSurface(ctx, (GLuint)names[i], surfaces[i], w, h, GL_R32F, GL_RED, GL_FLOAT);
+                ? attachSurface(ctx, (GLuint)names[i], surfaces[i], sw, sh, GL_RGBA8, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV)
+                : attachSurface(ctx, (GLuint)names[i], surfaces[i], sw, sh, GL_R32F, GL_RED, GL_FLOAT);
         }
         glBindTexture(GL_TEXTURE_RECTANGLE, (GLuint)previous);
         return (jint)err;
@@ -607,7 +640,8 @@ static NSString *validateDraw(MMCFrame *frame, jint index, JNIEnv *env, jobject 
         return @"bad target index";
     }
     MMCTarget *target = frame.targets[index];
-    if (target.color == nil || target.depthOut == nil || target.transColor == nil || frame.depth == nil) {
+    if (target.color == nil || target.depthOut == nil || target.transColor == nil || frame.depth == nil
+            || frame.transPrivColor == nil) {
         return @"frame has no textures (resize not called)";
     }
     if (frame.blockAtlas == nil) {
@@ -702,7 +736,8 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         pass.depthAttachment.texture = frame.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1.0;
-        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        // Kept for the translucent pass of this frame (private + compressed, so storing is cheap).
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc terrain";
@@ -717,13 +752,16 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
     }
 }
 
-// Draws translucent terrain into target `index`'s translucent images. OpenGL must already have copied
-// its depth buffer (terrain + entities) into the target's glDepthIn image and flushed. The pass first
-// loads that depth into Metal's depth buffer, then draws the translucent sections (far to near) with
-// blending, depth test and depth writes like vanilla. Same parameters and timings as nativeFrameDrawTerrain.
+// Draws translucent terrain for target `index`, inside the screen rectangle (rectX, rectY, rectW, rectH)
+// in Metal pixel coordinates (origin top-left). OpenGL must already have copied its depth buffer into the
+// target's glDepthIn image for that rectangle (and flushed). Reuses the opaque pass's depth buffer; draws
+// the translucent sections (far to near) with blending, depth test and depth writes like vanilla, into
+// private textures; then copies the covered 16x16 tiles into transColor/transDepth and writes tileMask.
+// Same parameters and timings as nativeFrameDrawTerrain.
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTranslucent)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
                                                              jint syncMode, jfloatArray uniforms, jobject drawList,
-                                                             jint drawCount, jfloatArray timings) {
+                                                             jint drawCount, jint rectX, jint rectY, jint rectW,
+                                                             jint rectH, jfloatArray timings) {
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
@@ -732,39 +770,49 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTranslucent)(JNIEnv *env, jclass
         if (problem != nil) {
             return mmc_jstring(env, problem);
         }
+        if (rectX < 0 || rectY < 0 || rectW <= 0 || rectH <= 0
+                || (NSUInteger)(rectX + rectW) > frame.width || (NSUInteger)(rectY + rectH) > frame.height) {
+            return mmc_jstring(env, [NSString stringWithFormat:@"bad translucent rectangle %d,%d %dx%d", rectX, rectY, rectW, rectH]);
+        }
         MMCTarget *target = frame.targets[index];
         float frameUniforms[28];
         (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
 
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = target.transColor;
+        pass.colorAttachments[0].texture = frame.transPrivColor;
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[1].texture = target.transDepthOut;
+        pass.colorAttachments[1].texture = frame.transPrivDepth;
         pass.colorAttachments[1].loadAction = MTLLoadActionClear;
         pass.colorAttachments[1].clearColor = MTLClearColorMake(1.0, 0, 0, 0);  // "no translucent surface"
         pass.colorAttachments[1].storeAction = MTLStoreActionStore;
-        pass.depthAttachment.texture = frame.depth;
-        pass.depthAttachment.loadAction = MTLLoadActionClear;
-        pass.depthAttachment.clearDepth = 1.0;
+        pass.depthAttachment.texture = frame.depth;                   // opaque terrain depth of this frame
+        pass.depthAttachment.loadAction = MTLLoadActionLoad;
         pass.depthAttachment.storeAction = MTLStoreActionDontCare;
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc translucent";
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-
-        // 1) OpenGL's depth (terrain + entities) into the depth buffer.
-        [enc setRenderPipelineState:frame.depthLoadPipeline];
-        [enc setDepthStencilState:frame.depthAlwaysWrite];
-        [enc setCullMode:MTLCullModeNone];
-        [enc setFragmentTexture:target.glDepthIn atIndex:0];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-
-        // 2) Translucent terrain, tested against it.
         setTerrainState(frame, target, enc, frameUniforms);
+        [enc setFragmentTexture:target.glDepthIn atIndex:1];
+        MTLScissorRect scissor = { (NSUInteger)rectX, (NSUInteger)rectY, (NSUInteger)rectW, (NSUInteger)rectH };
+        [enc setScissorRect:scissor];
         encodeDraws(frame, enc, draws, drawCount);
         [enc endEncoding];
+
+        // Copy only the tiles that received translucent pixels into the shared images, and mark them.
+        id<MTLComputeCommandEncoder> compute = [cb computeCommandEncoder];
+        compute.label = @"metalmc translucent tile copy";
+        [compute setComputePipelineState:frame.tileCopyPipeline];
+        [compute setTexture:frame.transPrivColor atIndex:0];
+        [compute setTexture:frame.transPrivDepth atIndex:1];
+        [compute setTexture:target.transColor atIndex:2];
+        [compute setTexture:target.transDepthOut atIndex:3];
+        [compute setTexture:target.tileMask atIndex:4];
+        [compute dispatchThreads:MTLSizeMake(frame.width, frame.height, 1)
+           threadsPerThreadgroup:MTLSizeMake(kTileSize, kTileSize, 1)];
+        [compute endEncoding];
 
         NSString *error = commitAndWait(frame, cb, syncMode, YES, tStart, env, timings);
         return error != nil ? mmc_jstring(env, error) : NULL;

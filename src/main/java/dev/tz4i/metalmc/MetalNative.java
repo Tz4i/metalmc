@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 13;
+	public static final int ABI_VERSION = 15;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -71,7 +71,8 @@ public final class MetalNative {
 
 	/**
 	 * Attaches target {@code index}'s IOSurfaces to GL texture names (GL_TEXTURE_RECTANGLE), in this order:
-	 * color (BGRA8), depth (R32F), glDepthIn (R32F), transColor (BGRA8), transDepth (R32F).
+	 * color (BGRA8), depth (R32F), glDepthIn (R32F), transColor (BGRA8), transDepth (R32F),
+	 * tileMask (R32F, one texel per 16x16 tile).
 	 * Returns 0 or a CGLError code.
 	 */
 	public static native int nativeFrameAttachGL(long frame, int index, int[] glTextures);
@@ -105,10 +106,12 @@ public final class MetalNative {
 			java.nio.ByteBuffer drawList, int drawCount, float[] timings);
 
 	/**
-	 * Draws translucent terrain into target {@code index}'s translucent images, depth-tested against OpenGL's
-	 * depth, which must already be copied into the target's glDepthIn image (and flushed). Same parameters as
-	 * {@link #nativeFrameDrawTerrain}; draws must be pass 2, ordered far to near.
+	 * Draws translucent terrain for target {@code index} inside a screen rectangle (Metal pixel coordinates,
+	 * origin top-left), reusing this frame's opaque depth and testing entity depth against the target's
+	 * glDepthIn image, which OpenGL must already have filled for that rectangle (and flushed). Only the 16x16
+	 * tiles that received translucent pixels are copied into transColor/transDepth; tileMask marks them.
+	 * Draws must be pass 2, ordered far to near.
 	 */
 	public static native String nativeFrameDrawTranslucent(long frame, int index, int syncMode, float[] uniforms,
-			java.nio.ByteBuffer drawList, int drawCount, float[] timings);
+			java.nio.ByteBuffer drawList, int drawCount, int rectX, int rectY, int rectW, int rectH, float[] timings);
 }

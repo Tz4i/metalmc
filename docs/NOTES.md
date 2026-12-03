@@ -198,8 +198,39 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     6.71 ms. Real GPU time (completed mode): opaque 1.73 ms, translucent 1.14 ms. In scheduled mode the
     translucent "gpu" number (3.11) includes waiting for GL's depth copy, so it's inflated.
 
+## Milestone 7 (in progress): performance
+- 7.0 diagnostics (2026-12-02): key L cycles normal / no face culling / no draws; HUD shows triangles.
+  Lake spot, sync completed (real GPU times), opaque + translucent GPU ms:
+  - normal:          1408 + 209 draws, 0.61M tris -> 1.71 + 1.13
+  - no face culling:  770 + 207 draws, 0.85M tris -> 1.77 + 1.16   (half the draws: no change)
+  - no draws:           0 +   0 draws               -> 0.75 + 0.90   (fixed overhead!)
+  => Draw-call count is NOT the bottleneck (shelved the "one arena + few draws" refactor).
+  => 1.65 ms of 2.84 ms GPU is fixed per-frame overhead.
+- Standalone benchmark (scratch `rtbench.m`, 2560x1440, clear + store 2 attachments per pass):
+  IOSurface BGRA8 + R32F 0.55-0.59 ms; private (compressed) 0.02 ms; private + blit into the IOSurfaces
+  0.525 ms. IOSurface textures are linear and uncompressed: the cost is writing ~30 MB per full-screen
+  pass, no matter how (render store or blit). Only lever: write fewer bytes into IOSurfaces.
+- 7.1 done (2026-12-02): cheaper translucent pass.
+  - Opaque pass stores its (private, compressed) depth; the translucent pass loads it instead of a
+    full-screen GL depth-load draw. Entities: each translucent fragment is discarded if GL's depth at that
+    pixel (glDepthIn) is nearer (tolerance 2^-20).
+  - Translucent renders into private textures; a compute kernel (`translucent_tile_copy`, 16x16
+    threadgroups) copies only tiles with translucent pixels (depth < 1) into transColor/transDepth and
+    writes a tile mask (R32F IOSurface, one texel per tile, rewritten every frame). GL composite
+    (`UseTileMask`) discards pixels in unmarked tiles, so stale IOSurface data is never read.
+    Kernel verified standalone (scratch tiletest.m): exact tile marking, partial edge tiles, whole tile copied.
+  - CPU also computes a screen rectangle of visible translucent sections (near-plane clipped box
+    projection) used as Metal scissor and to limit the GL depth copy; skip everything when no
+    translucent draws. On its own the rectangle did not help (water sections spread over the view,
+    union = whole screen); the tiles are what help.
+  - Results: translucent GPU ~1.2 -> ~0.95 ms (completed sync). Same night lake spot, scheduled:
+    Metal 259 FPS / 3.97 ms vs OpenGL 361 FPS / 2.64 ms (~72% of GL; before 7.1 ~69%).
+    No square artifacts. Remaining gap (~1.3 ms) is mostly structural: opaque color+depth IOSurface
+    writes (~0.55 ms at 1440p) and GPU bubbles from two mid-frame GL<->Metal hand-offs.
+
 ## Next step
 - Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
   ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)
-- Milestone 7: performance (fewer draws via one vertex arena, cheaper translucent hand-off, skip GL
-  chunk uploads once Metal draws everything).
+- 7.2: stop Sodium's GL chunk uploads (memory, chunk-load hitches); O switch triggers a chunk reload.
+- 7.4: test the built jar in a real launcher (production remap, LWJGL 3.3.1, Java 17).
+- Bigger FPS gains need fewer mid-frame hand-offs: "whole world in Metal" (milestone 8+, not decided).

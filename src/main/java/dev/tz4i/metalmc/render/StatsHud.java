@@ -2,6 +2,8 @@ package dev.tz4i.metalmc.render;
 
 import java.util.Arrays;
 
+import dev.tz4i.metalmc.terrain.MetalTerrain;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -76,6 +78,9 @@ public final class StatsHud {
 								MetalOverlay.syncMode().label())
 						: "Terrain: " + (MetalOverlay.hasFailed() ? "OpenGL (Metal FAILED, see log)" : MetalOverlay.mode().label()),
 				metal ? FrameTimings.shortLine() : "",
+				metal ? String.format("triangles %.2fM | translucent area %d%% | debug (L): %s",
+						MetalOverlay.lastTriangleCount() / 1.0e6, Math.round(MetalOverlay.lastTranslucentCoverage() * 100),
+						MetalTerrain.debugMode().label()) : "",
 		};
 
 		Font font = mc.font;

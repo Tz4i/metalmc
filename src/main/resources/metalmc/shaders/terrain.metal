@@ -115,9 +115,18 @@ struct TerrainFragmentOut {
     float depth [[color(1)]];
 };
 
+// Translucent pass only: OpenGL's depth (terrain + entities) at each pixel, already in Metal's row order.
+// The hardware depth test runs against Metal's own opaque depth; this adds the entities, which only
+// OpenGL knows about. Small tolerance because OpenGL stored the depth with less precision.
+constant float kEntityDepthTolerance = 1.0 / 1048576.0;
+
 fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
                                              constant FrameUniforms &frame [[buffer(1)]],
-                                             texture2d<float> blockAtlas [[texture(0)]]) {
+                                             texture2d<float> blockAtlas [[texture(0)]],
+                                             texture2d<float, access::read> glDepth [[texture(1), function_constant(kTranslucent)]]) {
+    if (kTranslucent && in.position.z > glDepth.read(uint2(in.position.xy)).r + kEntityDepthTolerance) {
+        discard_fragment();
+    }
     // Minecraft's block atlas: nearest texels, linear blend between mip levels.
     constexpr sampler atlasSampler(mag_filter::nearest, min_filter::nearest, mip_filter::linear,
                                    address::clamp_to_edge);
@@ -133,28 +142,43 @@ fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
     return out;
 }
 
-// ---- Depth load for the translucent pass ----
-// A full-screen triangle that copies OpenGL's depth buffer (terrain + entities), which OpenGL wrote into a
-// shared R32Float image already flipped to Metal's row order, into the depth attachment.
+// ---- Translucent tile copy-out ----
+// One 16x16 threadgroup per screen tile. If any pixel of the tile received a translucent fragment (its depth
+// is below 1.0), the whole tile is copied from the private (compressed) textures into the shared IOSurface
+// images, and the tile is marked in the tile mask. Writing uncompressed IOSurfaces is the expensive part, so
+// this keeps the cost proportional to the translucent pixels actually visible. The tile mask is written for
+// every tile every frame; OpenGL's composite skips unmarked tiles, so stale pixels are never read.
 
-struct FullscreenOut {
-    float4 position [[position]];
-};
+constant uint kTileSize = 16;
 
-vertex FullscreenOut fullscreen_vertex(uint vid [[vertex_id]]) {
-    float2 p = float2(float((vid << 1) & 2), float(vid & 2));
-    FullscreenOut out;
-    out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
-    return out;
-}
+kernel void translucent_tile_copy(texture2d<float, access::read> srcColor [[texture(0)]],
+                                  texture2d<float, access::read> srcDepth [[texture(1)]],
+                                  texture2d<float, access::write> dstColor [[texture(2)]],
+                                  texture2d<float, access::write> dstDepth [[texture(3)]],
+                                  texture2d<float, access::write> tileMask [[texture(4)]],
+                                  uint2 gid [[thread_position_in_grid]],
+                                  uint2 tid [[thread_position_in_threadgroup]],
+                                  uint2 tile [[threadgroup_position_in_grid]]) {
+    threadgroup atomic_uint covered;
+    bool leader = tid.x == 0 && tid.y == 0;
+    if (leader) {
+        atomic_store_explicit(&covered, 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
-struct DepthOnlyOut {
-    float depth [[depth(any)]];
-};
+    float4 color = srcColor.read(gid);
+    float depth = srcDepth.read(gid).r;
+    if (depth < 1.0) {
+        atomic_store_explicit(&covered, 1u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
-fragment DepthOnlyOut depth_load_fragment(FullscreenOut in [[stage_in]],
-                                          texture2d<float, access::read> glDepth [[texture(0)]]) {
-    DepthOnlyOut out;
-    out.depth = glDepth.read(uint2(in.position.xy)).r;
-    return out;
+    bool any = atomic_load_explicit(&covered, memory_order_relaxed) != 0u;
+    if (any) {
+        dstColor.write(color, gid);
+        dstDepth.write(float4(depth, 0.0, 0.0, 0.0), gid);
+    }
+    if (leader) {
+        tileMask.write(float4(any ? 1.0 : 0.0), tile);
+    }
 }

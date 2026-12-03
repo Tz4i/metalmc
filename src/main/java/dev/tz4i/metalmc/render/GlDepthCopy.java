@@ -43,7 +43,12 @@ final class GlDepthCopy {
 		}
 	}
 
-	void copy(int index, int sceneDepthTexture, int width, int height) {
+	/**
+	 * Copies the scene depth into target {@code index}'s image, only inside {x, y, w, h} given in Metal pixel
+	 * coordinates. The copy target is stored in Metal's row order (this pass does the flip), so the
+	 * rectangle maps 1:1 onto the framebuffer rows: no flip for the scissor.
+	 */
+	void copy(int index, int sceneDepthTexture, int width, int height, int x, int y, int w, int h) {
 		int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
 		int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
 		int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
@@ -55,6 +60,9 @@ final class GlDepthCopy {
 		boolean prevDepthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
 		boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
 		boolean prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+		boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+		int[] prevScissorBox = new int[4];
+		GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, prevScissorBox);
 
 		GlStateManager._activeTexture(GL13.GL_TEXTURE0);
 		int prevTexture2d = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
@@ -65,6 +73,8 @@ final class GlDepthCopy {
 		GlStateManager._disableDepthTest();
 		GlStateManager._depthMask(false);
 		GlStateManager._disableCull();
+		GlStateManager._enableScissorTest();
+		GlStateManager._scissorBox(x, y, w, h);
 		GlStateManager._bindTexture(sceneDepthTexture);
 		GlStateManager._glUseProgram(program);
 		GlStateManager._glBindVertexArray(vao);
@@ -82,6 +92,10 @@ final class GlDepthCopy {
 		if (prevDepthTest) GlStateManager._enableDepthTest(); else GlStateManager._disableDepthTest();
 		if (prevCull) GlStateManager._enableCull(); else GlStateManager._disableCull();
 		GlStateManager._depthMask(prevDepthMask);
+		GlStateManager._scissorBox(prevScissorBox[0], prevScissorBox[1], prevScissorBox[2], prevScissorBox[3]);
+		if (!prevScissor) {
+			GlStateManager._disableScissorTest();
+		}
 
 		// Submit the copy before Metal reads the IOSurface.
 		GL11.glFlush();

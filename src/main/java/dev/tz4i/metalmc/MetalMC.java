@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.render.StatsHud;
+import dev.tz4i.metalmc.terrain.MetalTerrain;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -75,6 +76,10 @@ public class MetalMC implements ClientModInitializer {
 			KeyMapping syncKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.toggle_sync", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, "key.categories.metalmc"));
 
+			// Key: performance diagnostics (normal / no face culling / no draws).
+			KeyMapping debugKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.cycle_debug", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_L, "key.categories.metalmc"));
+
 			ClientTickEvents.END_CLIENT_TICK.register(client -> {
 				while (toggleKey.consumeClick()) {
 					MetalOverlay.Mode mode = MetalOverlay.cycleMode();
@@ -82,6 +87,10 @@ public class MetalMC implements ClientModInitializer {
 				}
 				while (hudKey.consumeClick()) {
 					StatsHud.toggle();
+				}
+				while (debugKey.consumeClick()) {
+					MetalTerrain.DebugMode debug = MetalTerrain.cycleDebugMode();
+					client.gui.setOverlayMessage(Component.literal("MetalMC debug: " + debug.label()), false);
 				}
 				while (syncKey.consumeClick()) {
 					MetalOverlay.SyncMode sync = MetalOverlay.toggleSyncMode();

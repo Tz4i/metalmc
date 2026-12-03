@@ -31,10 +31,10 @@ public final class MetalOverlay {
 	private static long frame;
 	/**
 	 * Two sets of shared images (double buffering), alternated every frame. Per target, in native order:
-	 * color, depth, glDepthIn, transColor, transDepth.
+	 * color, depth, glDepthIn, transColor, transDepth, tileMask.
 	 */
-	private static final int[][] glTextures = new int[2][5];
-	private static final int COLOR = 0, DEPTH = 1, GL_DEPTH_IN = 2, TRANS_COLOR = 3, TRANS_DEPTH = 4;
+	private static final int[][] glTextures = new int[2][6];
+	private static final int COLOR = 0, DEPTH = 1, GL_DEPTH_IN = 2, TRANS_COLOR = 3, TRANS_DEPTH = 4, TILE_MASK = 5;
 	private static GlDepthCopy depthCopy;
 	/** True between a successful Metal opaque draw and the translucent pass of the same frame. */
 	private static boolean opaqueDrawnThisFrame;
@@ -46,6 +46,10 @@ public final class MetalOverlay {
 	private static int lastDrawCount;
 	private static int lastSectionCount;
 	private static int lastTranslucentDrawCount;
+	private static long lastQuadCount;
+	private static long lastTranslucentQuadCount;
+	private static float lastTranslucentCoverage;
+	private static final int[] SCISSOR = new int[4];
 	// Animated-texture regions per second. Animations advance 20 times per second (client ticks), so most
 	// frames carry none; counting per second gives a stable number.
 	private static int animatedRegionsThisSecond;
@@ -166,6 +170,7 @@ public final class MetalOverlay {
 			FrameTimings.gpu = FrameTimings.smooth(FrameTimings.gpu, NATIVE_TIMINGS[2]);
 			lastDrawCount = MetalTerrain.drawCount();
 			lastSectionCount = MetalTerrain.sectionCount();
+			lastQuadCount = MetalTerrain.quadCount();
 
 			// Sodium draws into whatever framebuffer is bound (the main target); so do we.
 			long t2 = System.nanoTime();
@@ -199,17 +204,34 @@ public final class MetalOverlay {
 		RenderSystem.assertOnRenderThread();
 		try {
 			long t0 = System.nanoTime();
-			RenderTarget target = Minecraft.getInstance().getMainRenderTarget();
-			depthCopy.copy(targetIndex, target.getDepthTextureId(), width, height);
+			MetalTerrain.prepareTranslucent(width, height);
+			lastTranslucentDrawCount = MetalTerrain.drawCount();
+			lastTranslucentQuadCount = MetalTerrain.quadCount();
+			int rx = MetalTerrain.rectX(), ry = MetalTerrain.rectY();
+			int rw = MetalTerrain.rectWidth(), rh = MetalTerrain.rectHeight();
+			lastTranslucentCoverage = rw * (float) rh / ((float) width * height);
+			if (MetalTerrain.drawCount() == 0 || rw == 0 || rh == 0) {
+				// No translucent terrain in view: nothing to hand over at all (Sodium would draw nothing either).
+				FrameTimings.translucent = FrameTimings.smooth(FrameTimings.translucent, FrameTimings.millisSince(t0));
+				FrameTimings.translucentGpu = FrameTimings.smooth(FrameTimings.translucentGpu, 0);
+				return true;
+			}
 
-			MetalTerrain.prepareTranslucent();
+			RenderTarget target = Minecraft.getInstance().getMainRenderTarget();
+			depthCopy.copy(targetIndex, target.getDepthTextureId(), width, height, rx, ry, rw, rh);
 			String error = MetalNative.nativeFrameDrawTranslucent(frame, targetIndex, syncMode.nativeValue,
-					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(), NATIVE_TIMINGS);
+					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(),
+					rx, ry, rw, rh, NATIVE_TIMINGS);
 			if (error != null) {
 				throw new IllegalStateException(error);
 			}
-			lastTranslucentDrawCount = MetalTerrain.drawCount();
-			composite.draw(glTextures[targetIndex][TRANS_COLOR], glTextures[targetIndex][TRANS_DEPTH], 1.0f);
+			// Metal rows go down, GL window rows go up.
+			SCISSOR[0] = rx;
+			SCISSOR[1] = height - ry - rh;
+			SCISSOR[2] = rw;
+			SCISSOR[3] = rh;
+			composite.draw(glTextures[targetIndex][TRANS_COLOR], glTextures[targetIndex][TRANS_DEPTH], 1.0f, SCISSOR,
+					glTextures[targetIndex][TILE_MASK]);
 			FrameTimings.translucent = FrameTimings.smooth(FrameTimings.translucent, FrameTimings.millisSince(t0));
 			FrameTimings.translucentGpu = FrameTimings.smooth(FrameTimings.translucentGpu, NATIVE_TIMINGS[2]);
 			return true;
@@ -219,6 +241,16 @@ public final class MetalOverlay {
 			MetalMC.LOGGER.error("Metal translucent terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
 			return false;
 		}
+	}
+
+	/** Triangles Metal submitted in the last frame (opaque + translucent), for the HUD. */
+	public static long lastTriangleCount() {
+		return (lastQuadCount + lastTranslucentQuadCount) * 2;
+	}
+
+	/** Fraction of the screen the translucent pass worked on in the last frame (0 = skipped). */
+	public static float lastTranslucentCoverage() {
+		return lastTranslucentCoverage;
 	}
 
 	/** Translucent draw calls Metal issued in the last frame, for the HUD. */
