@@ -9,8 +9,9 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 
 /**
- * Draws the Metal image (a GL_TEXTURE_RECTANGLE backed by the shared IOSurface) over the
- * currently bound framebuffer with premultiplied-alpha blending.
+ * Draws the Metal terrain image into the currently bound framebuffer with premultiplied-alpha blending,
+ * and writes the Metal terrain depth into its depth buffer, so later OpenGL draws (entities, water,
+ * particles) are hidden behind Metal terrain. Both inputs are GL_TEXTURE_RECTANGLEs backed by IOSurfaces.
  *
  * Minecraft and Sodium cache some GL state on the Java side. Everything this class changes is
  * either set through {@link GlStateManager} (so the cache stays right) or put back exactly as it
@@ -39,6 +40,7 @@ final class GlComposite {
 		int previousProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		GL20.glUseProgram(program);
 		GL20.glUniform1i(GL20.glGetUniformLocation(program, "MetalImage"), 0);
+		GL20.glUniform1i(GL20.glGetUniformLocation(program, "MetalDepth"), 1);
 		GL20.glUseProgram(previousProgram);
 		opacityUniform = GL20.glGetUniformLocation(program, "Opacity");
 
@@ -59,10 +61,11 @@ final class GlComposite {
 	}
 
 	/**
-	 * Blends the rectangle texture over the current framebuffer, scaled by {@code opacity}
-	 * (the image is premultiplied, so scaling all four channels fades it). Viewport must match the texture size.
+	 * Blends the color rectangle texture over the current framebuffer, scaled by {@code opacity}
+	 * (the image is premultiplied, so scaling all four channels fades it), and writes the depth rectangle
+	 * texture into the depth buffer wherever there is terrain. Viewport must match the texture size.
 	 */
-	void draw(int rectangleTexture, float opacity) {
+	void draw(int colorTexture, int depthTexture, float opacity) {
 		// Save state that Minecraft does not track (or tracks by "last value set").
 		int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
@@ -71,18 +74,24 @@ final class GlComposite {
 		boolean prevDepthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
 		boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
 		boolean prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+		int prevDepthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
 
+		GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+		int prevRect1 = GL11.glGetInteger(GL31.GL_TEXTURE_BINDING_RECTANGLE);
+		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, depthTexture);
 		GlStateManager._activeTexture(GL13.GL_TEXTURE0);
-		int prevRect = GL11.glGetInteger(GL31.GL_TEXTURE_BINDING_RECTANGLE);
+		int prevRect0 = GL11.glGetInteger(GL31.GL_TEXTURE_BINDING_RECTANGLE);
 
-		GlStateManager._disableDepthTest();
-		GlStateManager._depthMask(false);
+		// Depth writes need the depth test enabled; ALWAYS so Metal's depth replaces what is there.
+		GlStateManager._enableDepthTest();
+		GlStateManager._depthFunc(GL11.GL_ALWAYS);
+		GlStateManager._depthMask(true);
 		GlStateManager._disableCull();
 		GlStateManager._enableBlend();
 		// Premultiplied color; keep the framebuffer's alpha channel untouched.
 		GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ZERO, GL11.GL_ONE);
 
-		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, rectangleTexture);
+		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, colorTexture);
 		GlStateManager._glUseProgram(program);
 		GL20.glUniform1f(opacityUniform, opacity);
 		GlStateManager._glBindVertexArray(vao);
@@ -91,8 +100,11 @@ final class GlComposite {
 		// Restore.
 		GlStateManager._glBindVertexArray(prevVao);
 		GlStateManager._glUseProgram(prevProgram);
-		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, prevRect);
+		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, prevRect0);
+		GlStateManager._activeTexture(GL13.GL_TEXTURE1);
+		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, prevRect1);
 		GlStateManager._activeTexture(prevActiveTexture);
+		GlStateManager._depthFunc(prevDepthFunc);
 		if (prevBlend) GlStateManager._enableBlend(); else GlStateManager._disableBlend();
 		if (prevDepthTest) GlStateManager._enableDepthTest(); else GlStateManager._disableDepthTest();
 		if (prevCull) GlStateManager._enableCull(); else GlStateManager._disableCull();

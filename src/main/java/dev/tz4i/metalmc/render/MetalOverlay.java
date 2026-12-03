@@ -27,7 +27,8 @@ import org.lwjgl.opengl.GL11;
  */
 public final class MetalOverlay {
 	private static long frame;
-	private static int glTexture;
+	private static int glColorTexture;
+	private static int glDepthTexture;
 	private static GlComposite composite;
 	private static int width;
 	private static int height;
@@ -90,7 +91,7 @@ public final class MetalOverlay {
 			lastDrawCount = MetalTerrain.drawCount();
 
 			// Sodium draws into whatever framebuffer is bound (the main target); so do we.
-			composite.draw(glTexture, 1.0f);
+			composite.draw(glColorTexture, glDepthTexture, 1.0f);
 			return true;
 		} catch (Throwable t) {
 			failed = true;
@@ -112,7 +113,8 @@ public final class MetalOverlay {
 	private static void ensureResources(int w, int h) throws IOException {
 		if (frame == 0) {
 			frame = MetalNative.nativeFrameCreate(MetalMC.device(), readResource("/metalmc/shaders/terrain.metal"));
-			glTexture = GL11.glGenTextures();
+			glColorTexture = GL11.glGenTextures();
+			glDepthTexture = GL11.glGenTextures();
 			composite = new GlComposite(
 					readResource("/metalmc/shaders/composite.vsh"),
 					readResource("/metalmc/shaders/composite.fsh"));
@@ -120,7 +122,7 @@ public final class MetalOverlay {
 		}
 		if (w != width || h != height) {
 			MetalNative.nativeFrameResize(frame, w, h);
-			int err = MetalNative.nativeFrameAttachGL(frame, glTexture);
+			int err = MetalNative.nativeFrameAttachGL(frame, glColorTexture, glDepthTexture);
 			if (err != 0) {
 				throw new IllegalStateException("CGLTexImageIOSurface2D failed with error " + err);
 			}

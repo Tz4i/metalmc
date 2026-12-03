@@ -75,8 +75,15 @@ vertex TerrainVertexOut terrain_vertex(TerrainVertexIn in [[stage_in]],
     return out;
 }
 
-fragment float4 terrain_fragment(TerrainVertexOut in [[stage_in]],
-                                 texture2d<float> blockAtlas [[texture(0)]]) {
+// Two outputs: the color image, and the fragment's depth (equal to OpenGL window depth thanks to the
+// projection remap) which the GL composite pass copies into Minecraft's depth buffer.
+struct TerrainFragmentOut {
+    float4 color [[color(0)]];
+    float depth [[color(1)]];
+};
+
+fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
+                                             texture2d<float> blockAtlas [[texture(0)]]) {
     // Minecraft's block atlas: nearest texels, linear blend between mip levels.
     constexpr sampler atlasSampler(mag_filter::nearest, min_filter::nearest, mip_filter::linear,
                                    address::clamp_to_edge);
@@ -85,6 +92,8 @@ fragment float4 terrain_fragment(TerrainVertexOut in [[stage_in]],
     if (texel.a < in.alphaCutoff) {
         discard_fragment();
     }
-    float3 rgb = texel.rgb * in.color.rgb * in.color.a;
-    return float4(rgb, 1.0);
+    TerrainFragmentOut out;
+    out.color = float4(texel.rgb * in.color.rgb * in.color.a, 1.0);
+    out.depth = in.position.z;
+    return out;
 }

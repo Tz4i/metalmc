@@ -115,8 +115,24 @@
 - Wait ~10 s after joining so chunk building finishes, then read the number.
 - Baseline (Metal off) under this method: not measured yet.
 
+## Milestone 5 done (2026-12-02): OpenGL objects are occluded by Metal terrain
+- Metal terrain fragment has a second output: `[[position]].z` into an R32Float texture backed by a
+  second IOSurface (pixel format 'L00f'), cleared to 1.0. Because of the z' = 0.5z + 0.5w remap this
+  value IS OpenGL window depth (default glDepthRange 0..1), no conversion.
+- GL side: the IOSurface is a `GL_TEXTURE_RECTANGLE` with `GL_R32F / GL_RED / GL_FLOAT`
+  (checked standalone first: exact float round trip Metal -> GL). `composite.fsh` samples it on
+  texture unit 1, discards where depth >= 1.0 (no terrain: GL color and depth untouched), otherwise
+  writes `gl_FragDepth`. GL state for the pass: depth test on, func ALWAYS, depth mask on;
+  previous depth func, unit-1 rectangle binding etc. restored afterwards.
+- Verified in-game: no more caves/water/mobs through the ground; water vs shore correct; block
+  outline and block-breaking cracks look normal.
+- FPS note: Metal mode ~111 FPS with GPU at only 29% (F3) -> CPU-bound (per-frame
+  waitUntilCompleted + ~2900 draw calls), not GPU-bound.
+- Offline shader checks (scratch tools, not in the repo): compile the .metal file with
+  newLibraryWithSource and compile+link the GLSL composite in a standalone CGL 3.2 core context
+  before launching the game. Catches shader errors without a game restart.
+
 ## Next step
-- Milestone 5: Metal also writes its depth (R32Float IOSurface, values already equal GL window depth
-  because of the z remap); the GL composite pass writes it with gl_FragDepth so entities, water and
-  particles are occluded by Metal terrain.
-- Then: use Sodium's visible render lists + facing ranges for Metal draws (FPS 126 vs 260 on GL).
+- Performance step before milestone 6: draw only Sodium's visible render lists (+ facing ranges),
+  and stop waiting for the GPU every frame. Target: get Metal mode close to OpenGL (~260 FPS).
+- Then milestone 6: fog, translucent terrain (water/glass) in Metal, animated textures.

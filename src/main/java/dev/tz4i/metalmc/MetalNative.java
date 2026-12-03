@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 5;
+	public static final int ABI_VERSION = 6;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -69,8 +69,8 @@ public final class MetalNative {
 	/** (Re)creates the IOSurface, Metal color texture and depth texture at this pixel size. Re-attach the GL texture afterwards. */
 	public static native void nativeFrameResize(long frame, int width, int height);
 
-	/** Attaches the IOSurface to a GL texture name (GL_TEXTURE_RECTANGLE). Returns 0 or a CGLError code. */
-	public static native int nativeFrameAttachGL(long frame, int glTexture);
+	/** Attaches the color (BGRA8) and depth (R32F) IOSurfaces to two GL texture names (GL_TEXTURE_RECTANGLE). Returns 0 or a CGLError code. */
+	public static native int nativeFrameAttachGL(long frame, int glColorTexture, int glDepthTexture);
 
 	/** (Re)creates the Metal block atlas texture (RGBA8) with this size and mip level count. */
 	public static native void nativeFrameCreateAtlas(long frame, int width, int height, int levels);

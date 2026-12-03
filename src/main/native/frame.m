@@ -1,9 +1,12 @@
 // MetalMC native bridge: the shared Metal/OpenGL frame (IOSurface) and the terrain draw.
 // Copyright 2026 Tz4i. Licensed under the Apache License, Version 2.0.
 //
-// One IOSurface is the image Metal renders into. The same IOSurface is attached to an
-// OpenGL GL_TEXTURE_RECTANGLE (the only target macOS allows for IOSurfaces in GL), which
-// the Java side then draws over Minecraft's framebuffer.
+// Two IOSurfaces are shared between Metal and OpenGL, each attached to a GL_TEXTURE_RECTANGLE
+// (the only target macOS allows for IOSurfaces in GL):
+//   color: BGRA8, the terrain image (premultiplied; alpha 0 where there is no terrain)
+//   depth: R32Float, the terrain depth (1.0 where there is no terrain). Because the projection is
+//          remapped with z' = 0.5z + 0.5w, these values equal OpenGL window depth, so the GL composite
+//          pass writes them straight into Minecraft's depth buffer.
 //
 // Orientation: Metal writes row 0 at the TOP of the image; GL treats row 0 as the BOTTOM.
 // The GL composite shader flips Y when sampling.
@@ -39,6 +42,8 @@ static const NSUInteger kVertexStride = 20;
 @property(nonatomic, strong) id<MTLBuffer> quadIndices;  // 0,1,2, 2,3,0 per quad (uint32)
 @property(nonatomic) NSUInteger quadIndexCapacity;        // in quads
 @property(nonatomic) IOSurfaceRef surface;
+@property(nonatomic) IOSurfaceRef depthSurface;
+@property(nonatomic, strong) id<MTLTexture> depthOut;     // R32Float on depthSurface
 @property(nonatomic) NSUInteger width;
 @property(nonatomic) NSUInteger height;
 @end
@@ -47,6 +52,9 @@ static const NSUInteger kVertexStride = 20;
 - (void)dealloc {
     if (_surface != NULL) {
         CFRelease(_surface);
+    }
+    if (_depthSurface != NULL) {
+        CFRelease(_depthSurface);
     }
 }
 
@@ -122,6 +130,7 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         }
         desc.vertexDescriptor = terrainVertexDescriptor();
         desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        desc.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
         desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
         if (pipeline == nil) {
@@ -194,10 +203,41 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
         }
         depth.label = @"metalmc frame depth";
 
+        NSDictionary *depthProps = @{
+            (id)kIOSurfaceWidth: @(width),
+            (id)kIOSurfaceHeight: @(height),
+            (id)kIOSurfaceBytesPerElement: @4,
+            (id)kIOSurfacePixelFormat: @((uint32_t)'L00f'),  // one 32-bit float component
+        };
+        IOSurfaceRef depthSurface = IOSurfaceCreate((__bridge CFDictionaryRef)depthProps);
+        if (depthSurface == NULL) {
+            CFRelease(surface);
+            mmc_throw(env, [NSString stringWithFormat:@"IOSurfaceCreate (depth) failed for %dx%d", width, height]);
+            return;
+        }
+        MTLTextureDescriptor *od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                                                                       width:(NSUInteger)width
+                                                                                      height:(NSUInteger)height
+                                                                                   mipmapped:NO];
+        od.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> depthOut = [frame.device newTextureWithDescriptor:od iosurface:depthSurface plane:0];
+        if (depthOut == nil) {
+            CFRelease(surface);
+            CFRelease(depthSurface);
+            mmc_throw(env, @"newTextureWithDescriptor:iosurface: failed for the depth output");
+            return;
+        }
+        depthOut.label = @"metalmc frame depth out";
+
         if (frame.surface != NULL) {
             CFRelease(frame.surface);
         }
-        frame.surface = surface;  // keeps the +1 from IOSurfaceCreate
+        if (frame.depthSurface != NULL) {
+            CFRelease(frame.depthSurface);
+        }
+        frame.surface = surface;            // keeps the +1 from IOSurfaceCreate
+        frame.depthSurface = depthSurface;  // same
+        frame.depthOut = depthOut;
         frame.color = color;
         frame.depth = depth;
         frame.width = (NSUInteger)width;
@@ -205,27 +245,36 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
     }
 }
 
-// Attaches the frame's IOSurface to the given GL texture name as a GL_TEXTURE_RECTANGLE.
+static CGLError attachSurface(CGLContextObj ctx, GLuint texture, IOSurfaceRef surface, GLsizei w, GLsizei h,
+                              GLenum internalFormat, GLenum format, GLenum type) {
+    glBindTexture(GL_TEXTURE_RECTANGLE, texture);
+    CGLError err = CGLTexImageIOSurface2D(ctx, GL_TEXTURE_RECTANGLE, internalFormat, w, h, format, type, surface, 0);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return err;
+}
+
+// Attaches the frame's color and depth IOSurfaces to the given GL texture names (GL_TEXTURE_RECTANGLE).
 // Must be called on the render thread with Minecraft's GL context current.
 // Returns 0 on success, otherwise the CGLError code (or -1 if no GL context is current).
 // Leaves the GL_TEXTURE_RECTANGLE binding of the active unit as it was.
-JNIEXPORT jint JNICALL JNI_FN(nativeFrameAttachGL)(JNIEnv *env, jclass cls, jlong framePtr, jint glTexture) {
+JNIEXPORT jint JNICALL JNI_FN(nativeFrameAttachGL)(JNIEnv *env, jclass cls, jlong framePtr, jint colorTexture, jint depthTexture) {
     @autoreleasepool {
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
         CGLContextObj ctx = CGLGetCurrentContext();
-        if (ctx == NULL || frame.surface == NULL) {
+        if (ctx == NULL || frame.surface == NULL || frame.depthSurface == NULL) {
             return -1;
         }
         GLint previous = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previous);
-        glBindTexture(GL_TEXTURE_RECTANGLE, (GLuint)glTexture);
-        CGLError err = CGLTexImageIOSurface2D(ctx, GL_TEXTURE_RECTANGLE, GL_RGBA8,
-                                              (GLsizei)frame.width, (GLsizei)frame.height,
-                                              GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, frame.surface, 0);
-        glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        GLsizei w = (GLsizei)frame.width, h = (GLsizei)frame.height;
+        CGLError err = attachSurface(ctx, (GLuint)colorTexture, frame.surface, w, h,
+                                     GL_RGBA8, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV);
+        if (err == kCGLNoError) {
+            err = attachSurface(ctx, (GLuint)depthTexture, frame.depthSurface, w, h, GL_R32F, GL_RED, GL_FLOAT);
+        }
         glBindTexture(GL_TEXTURE_RECTANGLE, (GLuint)previous);
         return (jint)err;
     }
@@ -309,7 +358,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
                                                          jfloatArray uniforms, jobject drawList, jint drawCount) {
     @autoreleasepool {
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
-        if (frame.color == nil || frame.depth == nil) {
+        if (frame.color == nil || frame.depth == nil || frame.depthOut == nil) {
             return mmc_jstring(env, @"frame has no textures (resize not called)");
         }
         if (frame.blockAtlas == nil || frame.lightmap == nil) {
@@ -338,6 +387,10 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[1].texture = frame.depthOut;
+        pass.colorAttachments[1].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[1].clearColor = MTLClearColorMake(1.0, 0, 0, 0);  // "no terrain" = far plane
+        pass.colorAttachments[1].storeAction = MTLStoreActionStore;
         pass.depthAttachment.texture = frame.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1.0;
