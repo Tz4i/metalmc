@@ -5,6 +5,8 @@
 	"client": [
 		"DebugScreenOverlayMixin",
 		"LightTextureAccessor",
+		"NativeImageAccessor",
+		"SpriteContentsMixin",
 		"TextureAtlasMixin",
 		"sodium.RenderRegionManagerMixin",
 		"sodium.RenderRegionMixin",

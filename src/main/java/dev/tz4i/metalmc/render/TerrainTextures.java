@@ -10,6 +10,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import dev.tz4i.metalmc.MetalMC;
 import dev.tz4i.metalmc.MetalNative;
 import dev.tz4i.metalmc.mixin.LightTextureAccessor;
+import dev.tz4i.metalmc.mixin.NativeImageAccessor;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.TextureAtlas;
@@ -20,12 +21,15 @@ import org.lwjgl.system.MemoryUtil;
 
 /**
  * Keeps Metal copies of the two textures terrain needs:
- * - the block atlas: read back from OpenGL (all mip levels) after each resource reload
+ * - the block atlas: read back from OpenGL (all mip levels) after each resource reload, plus every
+ *   animated sprite frame mirrored as it is uploaded (applied on the GPU before the next Metal draw)
  * - the lightmap: copied from Minecraft's CPU-side 16x16 image every frame
  * Render thread only.
  */
 public final class TerrainTextures {
 	private static boolean atlasDirty = true;
+	private static boolean capturingAnimation;
+	private static int queuedRegions;
 	private static int atlasWidth;
 	private static int atlasHeight;
 	private static final ByteBuffer LIGHTMAP = MemoryUtil.memAlloc(16 * 16 * 4).order(ByteOrder.nativeOrder());
@@ -36,6 +40,55 @@ public final class TerrainTextures {
 	/** Called when the block atlas is (re)uploaded to OpenGL, e.g. after F3+T or a resource pack change. */
 	public static void markAtlasDirty() {
 		atlasDirty = true;
+	}
+
+	/** Set while TextureAtlas.cycleAnimationFrames runs for the block atlas. */
+	public static void setCapturingAnimation(boolean capturing) {
+		capturingAnimation = capturing;
+	}
+
+	public static boolean isCapturingAnimation() {
+		return capturingAnimation;
+	}
+
+	/**
+	 * Mirrors one animated sprite frame into the Metal block atlas (all mip levels). Only while Metal draws
+	 * the terrain; otherwise the atlas is re-copied in full when Metal takes over again.
+	 */
+	public static void queueSpriteFrame(int width, int height, int x, int y, int frameX, int frameY,
+			NativeImage[] images, int levels) {
+		long frame = MetalOverlay.nativeFrame();
+		if (frame == 0 || atlasDirty || !MetalOverlay.isDrawingTerrain()) {
+			return;
+		}
+		try {
+			for (int level = 0; level < levels && level < images.length; level++) {
+				NativeImage image = images[level];
+				if (image.format() != NativeImage.Format.RGBA) {
+					atlasDirty = true;
+					return;
+				}
+				long pixels = ((NativeImageAccessor) (Object) image).metalmc$getPixels();
+				boolean ok = MetalNative.nativeFrameQueueAtlasRegion(frame, level, x >> level, y >> level,
+						width >> level, height >> level, pixels, image.getWidth(), frameX >> level, frameY >> level);
+				if (!ok) {
+					// Queue full or unexpected region: fall back to a full atlas copy next frame.
+					atlasDirty = true;
+					return;
+				}
+				queuedRegions++;
+			}
+		} catch (Throwable t) {
+			MetalMC.LOGGER.error("Could not mirror an animated texture frame to Metal; re-copying the atlas", t);
+			atlasDirty = true;
+		}
+	}
+
+	/** Animated-texture regions queued since the last call (for the stats HUD). */
+	static int takeQueuedRegions() {
+		int count = queuedRegions;
+		queuedRegions = 0;
+		return count;
 	}
 
 	public static int atlasWidth() {

@@ -169,8 +169,17 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   blend from start to end, same formula as vanilla/Sodium. Values are read when the SOLID pass is drawn,
   where Minecraft has already set up terrain fog. Verified: overworld distance fog, Nether fog.
   GPU cost not measurable (gpu ~1.79 ms before and after).
-- Found: animated textures are frozen in Metal (lava, magma, fire, sea lantern, prismarine...): the
-  atlas only reaches Metal on resource reload. Next step (6.2).
+- 6.2 animated textures done (2026-12-02): every animated sprite frame (plain and interpolated, incl.
+  Sodium's overwritten interpolation, which still ends in it) goes through
+  `SpriteContents.upload(x, y, frameX, frameY, NativeImage[])`. Mixin at HEAD (only while
+  `TextureAtlas.cycleAnimationFrames` runs for the block atlas) queues the same rectangle per mip level,
+  reading the NativeImage memory directly (`NativeImageAccessor.pixels`). Native copies the pixels into a
+  pending queue; the next terrain command buffer starts with a blit encoder that copies them into the
+  atlas, so updates are ordered with in-flight GPU work (no CPU writes into a texture the GPU may read).
+  Fallbacks to a full atlas copy: queue > 64 MB, non-RGBA image, or switching back from OpenGL mode (O)
+  (nothing is queued while OpenGL draws the terrain). Sodium's "animate only visible textures" stays in
+  effect. HUD shows animated regions per second (per-frame count is ~always 0: animations tick at 20 Hz).
+  Verified: lava etc. animate like OpenGL.
 
 ## Next step
 - 6.2: animated textures in Metal; 6.3: translucent terrain (water/glass/ice) in Metal.

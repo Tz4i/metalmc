@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 11;
+	public static final int ABI_VERSION = 12;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -77,6 +77,14 @@ public final class MetalNative {
 
 	/** Copies one mip level of tightly packed RGBA8 pixels into the Metal block atlas. */
 	public static native void nativeFrameUploadAtlasLevel(long frame, int level, int width, int height, java.nio.ByteBuffer pixels);
+
+	/**
+	 * Queues one animated-sprite frame (one mip level) for the Metal block atlas; applied on the GPU at the
+	 * start of the next terrain draw. {@code srcPixels} is the RGBA8 NativeImage memory, {@code srcStride} its
+	 * width in pixels. Returns false if the queue is full or the region is invalid (re-copy the whole atlas).
+	 */
+	public static native boolean nativeFrameQueueAtlasRegion(long frame, int level, int dstX, int dstY, int width, int height,
+			long srcPixels, int srcStride, int srcX, int srcY);
 
 	/** Copies the 16x16 RGBA8 lightmap (1024 bytes) into target {@code index}'s Metal lightmap. */
 	public static native void nativeFrameUploadLightmap(long frame, int index, java.nio.ByteBuffer pixels);

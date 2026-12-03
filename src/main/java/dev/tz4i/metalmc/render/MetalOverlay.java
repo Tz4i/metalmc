@@ -39,6 +39,11 @@ public final class MetalOverlay {
 	private static boolean failed;
 	private static int lastDrawCount;
 	private static int lastSectionCount;
+	// Animated-texture regions per second. Animations advance 20 times per second (client ticks), so most
+	// frames carry none; counting per second gives a stable number.
+	private static int animatedRegionsThisSecond;
+	private static int animatedRegionsPerSecond;
+	private static long animatedSecondStart;
 	private static final float[] NATIVE_TIMINGS = new float[3];
 
 	/** Who draws the opaque terrain. Toggled at runtime with the O key, for A/B comparison. */
@@ -97,7 +102,21 @@ public final class MetalOverlay {
 
 	public static Mode cycleMode() {
 		mode = Mode.values()[(mode.ordinal() + 1) % Mode.values().length];
+		if (mode == Mode.METAL) {
+			// Animated textures were not mirrored while OpenGL drew the terrain: re-copy the atlas.
+			TerrainTextures.markAtlasDirty();
+		}
 		return mode;
+	}
+
+	/** Native frame pointer, or 0 before the first Metal frame. */
+	public static long nativeFrame() {
+		return frame;
+	}
+
+	/** True while Metal is (still) the active terrain renderer. */
+	public static boolean isDrawingTerrain() {
+		return !failed && mode == Mode.METAL && MetalMC.isMetalActive();
 	}
 
 	private MetalOverlay() {
@@ -123,6 +142,7 @@ public final class MetalOverlay {
 			long t0 = System.nanoTime();
 			TerrainTextures.sync(frame, targetIndex);
 			FrameTimings.sync = FrameTimings.smooth(FrameTimings.sync, FrameTimings.millisSince(t0));
+			countAnimatedRegions(TerrainTextures.takeQueuedRegions());
 
 			long t1 = System.nanoTime();
 			MetalTerrain.prepare(visible);
@@ -156,6 +176,21 @@ public final class MetalOverlay {
 	/** Draw calls Metal issued in the last frame, for the F3 screen. */
 	public static int lastDrawCount() {
 		return lastDrawCount;
+	}
+
+	/** Animated-texture regions (sprite frames x mip levels) sent to Metal during the last full second, for the HUD. */
+	public static int animatedRegionsPerSecond() {
+		return animatedRegionsPerSecond;
+	}
+
+	private static void countAnimatedRegions(int regions) {
+		long now = System.nanoTime();
+		if (now - animatedSecondStart >= 1_000_000_000L) {
+			animatedRegionsPerSecond = animatedRegionsThisSecond;
+			animatedRegionsThisSecond = 0;
+			animatedSecondStart = now;
+		}
+		animatedRegionsThisSecond += regions;
 	}
 
 	/** Sections Metal drew in the last frame, for the F3 screen. */

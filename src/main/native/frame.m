@@ -40,6 +40,16 @@ _Static_assert(sizeof(MMCDraw) == 32, "MMCDraw must be 32 bytes");
 
 static const NSUInteger kVertexStride = 20;
 
+// One queued block-atlas update (an animated sprite's new frame at one mip level). Pixels are stored
+// tightly packed (width * 4 bytes per row) at `offset` in MMCFrame.pendingAtlasBytes.
+typedef struct {
+    uint32_t level, x, y, width, height;
+    uint64_t offset;
+} MMCAtlasRegion;
+
+// Above this many queued bytes the queue is dropped and Java re-copies the whole atlas instead.
+static const NSUInteger kMaxPendingAtlasBytes = 64u * 1024u * 1024u;
+
 // One set of per-frame shared images (see "Double buffering" above).
 @interface MMCTarget : NSObject
 @property(nonatomic) IOSurfaceRef surface;                // BGRA8 color
@@ -71,6 +81,10 @@ static const int kTargetCount = 2;
 @property(nonatomic, strong) id<MTLTexture> depth;        // Depth32Float, private; shared by both targets (same queue)
 @property(nonatomic, strong) id<MTLTexture> blockAtlas;   // RGBA8, mipmapped copy of Minecraft's block atlas
 @property(nonatomic, strong) id<MTLBuffer> quadIndices;   // 0,1,2, 2,3,0 per quad (uint32)
+// Animated-texture updates waiting for the next draw, applied with a blit at the start of that
+// command buffer so they are ordered with (and never race) GPU work still using the atlas.
+@property(nonatomic, strong) NSMutableData *pendingAtlasBytes;
+@property(nonatomic, strong) NSMutableData *pendingAtlasRegions;  // MMCAtlasRegion[]
 @property(nonatomic) NSUInteger quadIndexCapacity;        // in quads
 @property(nonatomic, strong) NSArray<MMCTarget *> *targets;
 @property(nonatomic) NSUInteger width;
@@ -339,6 +353,9 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameCreateAtlas)(JNIEnv *env, jclass cls, j
         }
         atlas.label = @"metalmc block atlas";
         frame.blockAtlas = atlas;
+        // Queued animation frames referred to the old atlas; the fresh copy already contains them.
+        frame.pendingAtlasBytes = [NSMutableData data];
+        frame.pendingAtlasRegions = [NSMutableData data];
     }
 }
 
@@ -359,6 +376,73 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadAtlasLevel)(JNIEnv *env, jclass c
                               withBytes:data
                             bytesPerRow:(NSUInteger)width * 4];
     }
+}
+
+// Queues one animated-sprite frame (one mip level) for the block atlas. The source is RGBA8 memory of a
+// NativeImage: `srcPixels` points at pixel (0,0), rows are `srcStride` pixels wide, and the region starts
+// at (srcX, srcY). The pixels are copied now (Java may change the image afterwards).
+// Returns false if the queue is full (caller should re-copy the whole atlas) or the region is invalid.
+JNIEXPORT jboolean JNICALL JNI_FN(nativeFrameQueueAtlasRegion)(JNIEnv *env, jclass cls, jlong framePtr, jint level,
+                                                               jint dstX, jint dstY, jint width, jint height,
+                                                               jlong srcPixels, jint srcStride, jint srcX, jint srcY) {
+    @autoreleasepool {
+        MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        id<MTLTexture> atlas = frame.blockAtlas;
+        if (atlas == nil || srcPixels == 0 || width <= 0 || height <= 0 || level < 0
+                || (NSUInteger)level >= atlas.mipmapLevelCount || dstX < 0 || dstY < 0 || srcX < 0 || srcY < 0
+                || srcX + width > srcStride) {
+            return JNI_FALSE;
+        }
+        NSUInteger levelWidth = MAX((NSUInteger)1, atlas.width >> level);
+        NSUInteger levelHeight = MAX((NSUInteger)1, atlas.height >> level);
+        if ((NSUInteger)(dstX + width) > levelWidth || (NSUInteger)(dstY + height) > levelHeight) {
+            return JNI_FALSE;
+        }
+        NSUInteger rowBytes = (NSUInteger)width * 4;
+        if (frame.pendingAtlasBytes.length + rowBytes * (NSUInteger)height > kMaxPendingAtlasBytes) {
+            return JNI_FALSE;
+        }
+        MMCAtlasRegion region = {
+            (uint32_t)level, (uint32_t)dstX, (uint32_t)dstY, (uint32_t)width, (uint32_t)height,
+            (uint64_t)frame.pendingAtlasBytes.length,
+        };
+        const uint8_t *src = (const uint8_t *)(intptr_t)srcPixels;
+        for (jint row = 0; row < height; row++) {
+            const uint8_t *line = src + ((size_t)(srcY + row) * (size_t)srcStride + (size_t)srcX) * 4;
+            [frame.pendingAtlasBytes appendBytes:line length:rowBytes];
+        }
+        [frame.pendingAtlasRegions appendBytes:&region length:sizeof(region)];
+        return JNI_TRUE;
+    }
+}
+
+// Encodes queued animated-texture updates as a blit into the atlas, then clears the queue.
+static void encodeAtlasUpdates(MMCFrame *frame, id<MTLCommandBuffer> cb) {
+    NSUInteger count = frame.pendingAtlasRegions.length / sizeof(MMCAtlasRegion);
+    if (count == 0 || frame.blockAtlas == nil) {
+        return;
+    }
+    id<MTLBuffer> staging = [frame.device newBufferWithBytes:frame.pendingAtlasBytes.bytes
+                                                      length:frame.pendingAtlasBytes.length
+                                                     options:MTLResourceStorageModeShared];
+    const MMCAtlasRegion *regions = frame.pendingAtlasRegions.bytes;
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    blit.label = @"metalmc animated textures";
+    for (NSUInteger i = 0; i < count; i++) {
+        const MMCAtlasRegion *r = &regions[i];
+        [blit copyFromBuffer:staging
+                sourceOffset:(NSUInteger)r->offset
+           sourceBytesPerRow:(NSUInteger)r->width * 4
+         sourceBytesPerImage:(NSUInteger)r->width * r->height * 4
+                  sourceSize:MTLSizeMake(r->width, r->height, 1)
+                   toTexture:frame.blockAtlas
+            destinationSlice:0
+            destinationLevel:r->level
+           destinationOrigin:MTLOriginMake(r->x, r->y, 0)];
+    }
+    [blit endEncoding];
+    frame.pendingAtlasBytes.length = 0;
+    frame.pendingAtlasRegions.length = 0;
 }
 
 // Copies Minecraft's 16x16 RGBA8 lightmap into one target's lightmap. The target was last used two
@@ -438,6 +522,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc terrain";
+        encodeAtlasUpdates(frame, cb);
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
         uint32_t currentPass = 0;
         [enc setRenderPipelineState:frame.solidPipeline];

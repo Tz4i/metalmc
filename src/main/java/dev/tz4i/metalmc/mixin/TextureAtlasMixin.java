@@ -10,9 +10,22 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Re-copies the block atlas to Metal whenever Minecraft re-uploads it (resource reloads). */
+/**
+ * Keeps the Metal block atlas in sync: a full re-copy whenever Minecraft re-uploads the atlas (resource
+ * reloads), and marks the per-tick animation pass of the block atlas so animated frames are mirrored.
+ */
 @Mixin(TextureAtlas.class)
 public abstract class TextureAtlasMixin {
+	@Inject(method = "cycleAnimationFrames", at = @At("HEAD"))
+	private void metalmc$beginAnimation(CallbackInfo ci) {
+		TerrainTextures.setCapturingAnimation(TextureAtlas.LOCATION_BLOCKS.equals(((TextureAtlas) (Object) this).location()));
+	}
+
+	@Inject(method = "cycleAnimationFrames", at = @At("RETURN"))
+	private void metalmc$endAnimation(CallbackInfo ci) {
+		TerrainTextures.setCapturingAnimation(false);
+	}
+
 	@Inject(method = "upload", at = @At("RETURN"))
 	private void metalmc$onUpload(SpriteLoader.Preparations preparations, CallbackInfo ci) {
 		if (TextureAtlas.LOCATION_BLOCKS.equals(((TextureAtlas) (Object) this).location())) {
