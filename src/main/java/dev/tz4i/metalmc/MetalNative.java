@@ -7,12 +7,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 /**
- * JNI bindings to libmetalmc.dylib (src/main/native/metalmc.m).
+ * JNI bindings to libmetalmc.dylib (src/main/native/*.m).
  * Native object pointers are passed around as Java longs (0 = null).
  */
 public final class MetalNative {
-	/** Must match METALMC_ABI_VERSION in metalmc.m. */
-	public static final int ABI_VERSION = 1;
+	/** Must match METALMC_ABI_VERSION in metalmc.h. */
+	public static final int ABI_VERSION = 2;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -48,13 +48,27 @@ public final class MetalNative {
 		loaded = true;
 	}
 
-	static native int nativeAbiVersion();
+	public static native int nativeAbiVersion();
 
 	/** @return a retained MTLDevice pointer, or 0 if no Metal device exists. Free with {@link #nativeRelease}. */
-	static native long nativeCreateDevice();
+	public static native long nativeCreateDevice();
 
 	/** Releases any retained Objective-C object returned by the native side. */
-	static native void nativeRelease(long ptr);
+	public static native void nativeRelease(long ptr);
 
-	static native String nativeDeviceInfo(long device);
+	public static native String nativeDeviceInfo(long device);
+
+	// --- Shared Metal/OpenGL frame (frame.m) ---
+
+	/** Creates the frame object and compiles the test shader. Throws IllegalStateException on failure. */
+	public static native long nativeFrameCreate(long device, String metalShaderSource);
+
+	/** (Re)creates the IOSurface + Metal texture at this pixel size. Re-attach the GL texture afterwards. */
+	public static native void nativeFrameResize(long frame, int width, int height);
+
+	/** Attaches the IOSurface to a GL texture name (GL_TEXTURE_RECTANGLE). Returns 0 or a CGLError code. */
+	public static native int nativeFrameAttachGL(long frame, int glTexture);
+
+	/** Draws the milestone-2 test triangle and waits for the GPU. Returns null or an error message. */
+	public static native String nativeFrameDrawTest(long frame, float time);
 }

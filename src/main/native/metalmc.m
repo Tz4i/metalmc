@@ -1,23 +1,12 @@
-// MetalMC native bridge (JNI <-> Metal).
+// MetalMC native bridge (JNI <-> Metal): library basics and device.
 // Copyright 2026 Tz4i. Licensed under the Apache License, Version 2.0.
 //
 // Native object pointers cross into Java as jlong (retained with CFBridgingRetain,
 // freed with nativeRelease). Every entry point wraps its work in @autoreleasepool
 // because JVM threads have no Cocoa autorelease pool of their own.
 
-#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#include <jni.h>
-
-// Bump this together with MetalNative.ABI_VERSION whenever a native signature changes,
-// so a stale .dylib is detected instead of crashing.
-#define METALMC_ABI_VERSION 1
-
-#define JNI_FN(name) Java_dev_tz4i_metalmc_MetalNative_##name
-
-static jstring toJString(JNIEnv *env, NSString *s) {
-    return (*env)->NewStringUTF(env, s ? s.UTF8String : "");
-}
+#import "metalmc.h"
 
 JNIEXPORT jint JNICALL JNI_FN(nativeAbiVersion)(JNIEnv *env, jclass cls) {
     return METALMC_ABI_VERSION;
@@ -53,9 +42,9 @@ static NSString *highestAppleFamily(id<MTLDevice> device) {
 JNIEXPORT jstring JNICALL JNI_FN(nativeDeviceInfo)(JNIEnv *env, jclass cls, jlong ptr) {
     @autoreleasepool {
         if (ptr == 0) {
-            return toJString(env, @"<no device>");
+            return mmc_jstring(env, @"<no device>");
         }
-        id<MTLDevice> device = (__bridge id<MTLDevice>)(void *)(intptr_t)ptr;
+        id<MTLDevice> device = MMC_OBJ(id<MTLDevice>, ptr);
         NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
         BOOL metal3 = NO;
         if (@available(macOS 13.0, *)) {
@@ -71,6 +60,6 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeDeviceInfo)(JNIEnv *env, jclass cls, jlon
             (unsigned long long)(device.recommendedMaxWorkingSetSize / (1024 * 1024)),
             (unsigned long long)(device.maxBufferLength / (1024 * 1024)),
             (long)os.majorVersion, (long)os.minorVersion, (long)os.patchVersion];
-        return toJString(env, info);
+        return mmc_jstring(env, info);
     }
 }

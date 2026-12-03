@@ -1,6 +1,9 @@
 package dev.tz4i.metalmc;
 
+import dev.tz4i.metalmc.render.MetalOverlay;
+
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
 
 import org.slf4j.Logger;
@@ -48,6 +51,9 @@ public class MetalMC implements ClientModInitializer {
 				return;
 			}
 			LOGGER.info("Metal device: {}", MetalNative.nativeDeviceInfo(device));
+
+			// Milestone 2: composite a Metal test image over the world, under the hand and GUI.
+			WorldRenderEvents.LAST.register(context -> MetalOverlay.renderFrame());
 		} catch (Throwable t) {
 			device = 0;
 			LOGGER.error("Metal initialization failed; using OpenGL only", t);
