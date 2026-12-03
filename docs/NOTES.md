@@ -142,6 +142,9 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
    Metal ~126 -> ~163 FPS. No holes seen.
 2. Stats HUD (top-left, K toggles, hidden with F3/F1): FPS, frame ms, sections/draws, sync mode,
    cpu ms (prep/sync/enc/wait/comp) and gpu ms. F3 itself costs a lot of FPS; don't measure with it.
+   Frame graph under it (`StatsHud`): last 300 frames, 0-25 ms scale, green < 8.3 ms (120 FPS),
+   yellow < 16.7 ms (60 FPS), red above; plus worst and p99 frame time over the last 2048 frames
+   (p99 recomputed every 0.5 s). Verified in-game.
    First measurement: prep 0.04, sync 0.00, enc 0.21, comp 0.01, wait 2.40, gpu 1.88 ms ->
    CPU-side work is negligible; the cost is the GPU time plus waiting for it.
 3. Solid and cutout as separate pipeline variants (function constant `kAlphaTest`): the solid pass has

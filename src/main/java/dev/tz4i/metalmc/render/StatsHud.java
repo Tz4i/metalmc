@@ -1,17 +1,39 @@
 package dev.tz4i.metalmc.render;
 
+import java.util.Arrays;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 
 /**
  * Small performance overlay in the top-left corner, so FPS can be measured without the (expensive)
- * F3 screen. Toggled with K; hidden while F3 or F1 is active. Render thread only.
+ * F3 screen: text stats plus a frame-time graph for spotting stutters. Toggled with K; hidden while
+ * F3 or F1 is active. Render thread only.
  */
 public final class StatsHud {
+	/** Frames kept for the worst/p99 stats (about 6 s at 300 FPS). */
+	private static final int HISTORY = 2048;
+	/** Frames shown in the graph, one GUI pixel each. */
+	private static final int GRAPH_FRAMES = 300;
+	private static final int GRAPH_HEIGHT = 50;
+	/** Frame time at the top of the graph; taller frames are clipped. */
+	private static final float GRAPH_MAX_MS = 25.0f;
+	private static final float MS_120_FPS = 1000.0f / 120.0f;
+	private static final float MS_60_FPS = 1000.0f / 60.0f;
+	/** How often the p99 is recomputed (it sorts the history). */
+	private static final long PERCENTILE_INTERVAL_NANOS = 500_000_000L;
+
 	private static boolean visible = true;
 	private static long lastFrameNanos;
 	private static float frameMillis;
+
+	private static final float[] history = new float[HISTORY];
+	private static int historyHead;   // next slot to write
+	private static int historyCount;
+	private static final float[] sortScratch = new float[HISTORY];
+	private static long lastPercentileNanos;
+	private static float p99Millis;
 
 	private StatsHud() {
 	}
@@ -22,10 +44,14 @@ public final class StatsHud {
 	}
 
 	public static void render(GuiGraphics graphics) {
-		// Frame time = time between consecutive HUD renders (one per frame), smoothed.
+		// Frame time = time between consecutive HUD renders (one per frame).
 		long now = System.nanoTime();
 		if (lastFrameNanos != 0) {
-			frameMillis = FrameTimings.smooth(frameMillis, (now - lastFrameNanos) / 1.0e6f);
+			float sample = (now - lastFrameNanos) / 1.0e6f;
+			frameMillis = FrameTimings.smooth(frameMillis, sample);
+			history[historyHead] = sample;
+			historyHead = (historyHead + 1) % HISTORY;
+			historyCount = Math.min(historyCount + 1, HISTORY);
 		}
 		lastFrameNanos = now;
 
@@ -34,9 +60,15 @@ public final class StatsHud {
 			return;
 		}
 
+		if (now - lastPercentileNanos > PERCENTILE_INTERVAL_NANOS) {
+			lastPercentileNanos = now;
+			p99Millis = percentile(0.99f);
+		}
+
 		boolean metal = MetalOverlay.mode() == MetalOverlay.Mode.METAL && !MetalOverlay.hasFailed();
 		String[] lines = {
 				String.format("FPS %d | frame %.2f ms", mc.getFps(), frameMillis),
+				String.format("last %d frames: worst %.1f ms | p99 %.1f ms", historyCount, worst(), p99Millis),
 				metal
 						? String.format("Terrain: Metal | %d sections / %d draws | sync: %s",
 								MetalOverlay.lastSectionCount(), MetalOverlay.lastDrawCount(),
@@ -46,14 +78,52 @@ public final class StatsHud {
 		};
 
 		Font font = mc.font;
-		int width = 0;
+		int width = GRAPH_FRAMES;
 		for (String line : lines) {
 			width = Math.max(width, font.width(line));
 		}
 		int lineHeight = font.lineHeight + 1;
-		graphics.fill(2, 2, 6 + width, 4 + lineHeight * lines.length, 0x90000000);
+		int graphTop = 4 + lineHeight * lines.length + 2;
+		int graphBottom = graphTop + GRAPH_HEIGHT;
+
+		graphics.fill(2, 2, 6 + width, graphBottom + 2, 0x90000000);
 		for (int i = 0; i < lines.length; i++) {
 			graphics.drawString(font, lines[i], 4, 4 + i * lineHeight, 0xFFFFFFFF, false);
 		}
+		drawGraph(graphics, 4, graphBottom);
+	}
+
+	/** Newest frame on the right. Green: faster than 120 FPS, yellow: 60-120 FPS, red: slower than 60 FPS. */
+	private static void drawGraph(GuiGraphics graphics, int left, int bottom) {
+		int frames = Math.min(GRAPH_FRAMES, historyCount);
+		for (int i = 0; i < frames; i++) {
+			float ms = history[(historyHead - 1 - i + HISTORY) % HISTORY];
+			int height = Math.max(1, Math.min(GRAPH_HEIGHT, Math.round(ms / GRAPH_MAX_MS * GRAPH_HEIGHT)));
+			int color = ms <= MS_120_FPS ? 0xFF55FF55 : ms <= MS_60_FPS ? 0xFFFFFF55 : 0xFFFF5555;
+			int x = left + GRAPH_FRAMES - 1 - i;
+			graphics.fill(x, bottom - height, x + 1, bottom, color);
+		}
+		// Reference lines at 120 FPS and 60 FPS.
+		for (float ms : new float[] { MS_120_FPS, MS_60_FPS }) {
+			int y = bottom - Math.round(ms / GRAPH_MAX_MS * GRAPH_HEIGHT);
+			graphics.fill(left, y, left + GRAPH_FRAMES, y + 1, 0x60FFFFFF);
+		}
+	}
+
+	private static float worst() {
+		float max = 0;
+		for (int i = 0; i < historyCount; i++) {
+			max = Math.max(max, history[i]);
+		}
+		return max;
+	}
+
+	private static float percentile(float fraction) {
+		if (historyCount == 0) {
+			return 0;
+		}
+		System.arraycopy(history, 0, sortScratch, 0, historyCount);
+		Arrays.sort(sortScratch, 0, historyCount);
+		return sortScratch[Math.min(historyCount - 1, (int) (fraction * historyCount))];
 	}
 }
