@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 2;
+	public static final int ABI_VERSION = 3;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -57,6 +57,9 @@ public final class MetalNative {
 	public static native void nativeRelease(long ptr);
 
 	public static native String nativeDeviceInfo(long device);
+
+	/** Copies the first {@code length} bytes of a direct ByteBuffer into a new shared MTLBuffer. Free with {@link #nativeRelease}. */
+	public static native long nativeBufferCreate(long device, java.nio.ByteBuffer data, int length);
 
 	// --- Shared Metal/OpenGL frame (frame.m) ---
 

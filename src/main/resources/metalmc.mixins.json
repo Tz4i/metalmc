@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"package": "dev.tz4i.metalmc.mixin",
+	"compatibilityLevel": "JAVA_17",
+	"client": [
+		"DebugScreenOverlayMixin",
+		"sodium.RenderRegionManagerMixin",
+		"sodium.RenderRegionMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}

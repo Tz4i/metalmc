@@ -63,3 +63,24 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeDeviceInfo)(JNIEnv *env, jclass cls, jlon
         return mmc_jstring(env, info);
     }
 }
+
+// Copies `length` bytes from a direct ByteBuffer into a new shared-storage MTLBuffer.
+// Returns a retained pointer (free with nativeRelease); throws IllegalStateException on failure.
+JNIEXPORT jlong JNICALL JNI_FN(nativeBufferCreate)(JNIEnv *env, jclass cls, jlong devicePtr, jobject data, jint length) {
+    @autoreleasepool {
+        id<MTLDevice> device = MMC_OBJ(id<MTLDevice>, devicePtr);
+        void *src = (*env)->GetDirectBufferAddress(env, data);
+        jlong capacity = (*env)->GetDirectBufferCapacity(env, data);
+        if (src == NULL || length <= 0 || capacity < length) {
+            mmc_throw(env, [NSString stringWithFormat:@"bad buffer upload (address=%p, length=%d, capacity=%lld)",
+                            src, length, (long long)capacity]);
+            return 0;
+        }
+        id<MTLBuffer> buffer = [device newBufferWithBytes:src length:(NSUInteger)length options:MTLResourceStorageModeShared];
+        if (buffer == nil) {
+            mmc_throw(env, [NSString stringWithFormat:@"newBufferWithBytes failed (%d bytes)", length]);
+            return 0;
+        }
+        return (jlong)(intptr_t)CFBridgingRetain(buffer);
+    }
+}

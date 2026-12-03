@@ -15,6 +15,7 @@
   (metalmc) Metal device: name="Apple M4", family=Apple9, metal3=yes, unifiedMemory=yes, ...
   ```
 - Off switch: `config/metalmc.properties` → `enabled=false`, or `-Dmetalmc.enabled=false` (the flag wins).
+  Tested in-game 2026-12-02: logs "Metal is disabled", no native load, no overlay.
   Any failure in Metal init is caught and logged, and the game continues on OpenGL.
 - In-game check (user, 2026-12-02): world loads and terrain looks like normal Sodium (nothing renders through Metal yet).
 
@@ -41,12 +42,43 @@
 - Any error turns the overlay off for the session and logs it; the game continues on OpenGL.
 - Verified in-game by user: red corner on top (orientation correct), hand/hotbar/crosshair draw over it,
   world visible through it, pulses every frame, survives window resize (854x480 -> 2560x1382).
-- FPS with the overlay: ~90-110 (M4, default settings). No baseline without Metal measured yet.
-- Known cost: `waitUntilCompleted` every frame stalls the CPU. Fine for now; replace later.
+- FPS (fullscreen, VSync off, max framerate unlimited, render distance 12, M4, same spot):
+  - Metal OFF: ~150-160 FPS
+  - Metal ON (test overlay): ~120-130 FPS -> overlay costs ~1.5 ms/frame
+  - Measure fullscreen only from now on (user preference).
+- Known cost: `waitUntilCompleted` every frame stalls the CPU (most of the ~1.5 ms). Replace with
+  proper sync once real terrain goes through Metal, and re-check against the 150-160 FPS baseline.
 
-## Not checked yet
-- The `-Dmetalmc.enabled=false` / `enabled=false` path hasn't been launched. Doing it also gives the FPS baseline.
+## Milestone 3 done (2026-12-02): Sodium chunk meshes copied into Metal buffers
+- Hooks (mixins in `mixin/sodium/`, `remap = false`), all on the render thread:
+  - `RenderRegionManager.uploadMeshes(CommandList, RenderRegion, Collection<ChunkBuildOutput>)` HEAD:
+    per section and pass (solid/cutout/translucent), drop the old Metal mesh and copy the new one.
+    The mesh NativeBuffers are still alive at HEAD; Sodium frees them after the upload.
+  - `RenderRegion.removeSection(RenderSection)` HEAD: drop all passes for the section.
+  - `RenderRegionManager.delete(CommandList)` HEAD: drop everything (world unload, F3+A, render distance).
+- `terrain/MetalChunkStore`: `Long2ObjectOpenHashMap<SectionMesh>` per pass, keyed by `SectionPos.asLong`.
+  `SectionMesh` = retained MTLBuffer (shared storage, one per section+pass), byte size, and 7 facing
+  ranges (first vertex, count) for later face culling. Sodium types stay in `terrain/SodiumMeshBridge`.
+- Vertex format (Sodium 0.5.13 `CompactChunkVertex`, verified in the jar): stride 20 bytes;
+  position 2x u32 at 0 (20-bit per axis, POSITION_MAX_VALUE 2^20), color 4x u8 at 8,
+  texture 2x u16 at 12 (TEXTURE_MAX_VALUE 2^15), light + material 4x u8 at 16. Quads, no index data.
+- F3 left column (last line): `MetalMC terrain: X MiB in N meshes (S/C/T), uploads`.
+  Sodium's `Geometry Pool: used/allocated` "used" must equal our MiB.
+- Verified in-game: RD 12 -> Sodium 90 MiB, Metal 90 MiB (2361 meshes); after RD 12 -> 6 and F3+A,
+  Sodium 55 MiB, Metal 55 MiB (1124 meshes). No leak.
+- Memory cost: chunk geometry is held twice (GL arena + Metal). Goes away once Metal draws terrain
+  and the GL upload can be skipped.
+- Mixin remapping: Loom rewrites mixin targets inside the classes at remap time (no refmap file).
+  Checked: the F3 mixin target becomes `class_340.method_1835` in the jar.
+- Cosmetic: the end of the MetalMC F3 line is covered by the targeted-block tags on the right side.
+- FPS after milestone 3 (test triangle still on, RD 12, F3 open): ~200. Not comparable with the earlier
+  120-130 / 150-160 numbers, which were taken without a fixed spot/view and partly during chunk loading.
+
+## How to measure FPS (from 2026-12-02 on)
+- F3 open (the only way to see FPS), fullscreen-sized window, render distance 12, VSync off, max framerate unlimited.
+- Same world, stand at about XYZ -12 / 76 / -21 facing east (the tree spot from the screenshots).
+- Wait ~10 s after joining so chunk building finishes, then read the number.
+- Baseline (Metal off) under this method: not measured yet.
 
 ## Next step
-- Measure baseline FPS with `enabled=false` (same spot, same settings).
-- Milestone 3: hook Sodium's chunk mesh uploads and copy chunk vertex data into Metal buffers.
+- Milestone 4: draw terrain in Metal from these buffers with the right camera matrices and the block atlas.
