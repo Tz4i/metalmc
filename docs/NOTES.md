@@ -74,6 +74,41 @@
 - FPS after milestone 3 (test triangle still on, RD 12, F3 open): ~200. Not comparable with the earlier
   120-130 / 150-160 numbers, which were taken without a fixed spot/view and partly during chunk loading.
 
+## Milestone 4 done (2026-12-02): terrain drawn by Metal
+- 4a done: `terrain.metal` decodes Sodium's vertex format; Metal draws solid + cutout meshes from
+  `MetalChunkStore` with a Depth32Float buffer, one draw per section, shared uint32 quad index buffer
+  (0,1,2, 2,3,0). Camera: `RenderSectionManager.renderLayer` HEAD mixin captures Sodium's
+  `ChunkRenderMatrices` + camera xyz (`TerrainCamera`). Per-section offset = section origin - camera,
+  computed in double. Projection remapped from GL depth (-1..1) to Metal (0..1): z' = 0.5z + 0.5w.
+  Note: with that remap, Metal depth values equal GL window depth (useful for milestone 5).
+  Verified in-game: geometry locked to the GL terrain while moving, no near-plane clipping.
+- 4b done: block atlas read back from GL (`glGetTexImage`, all mip levels; 1024x512, 5 levels at
+  default settings) after every `TextureAtlas.upload` of the blocks atlas; lightmap copied from
+  `LightTexture.lightPixels` (CPU-side NativeImage) every frame. Fragment: atlas sample with
+  material mip bias (-4 if not mipped), alpha cutoff discard, tint * AO * lightmap. Texcoord shrink
+  uses Sodium's own sub-texel bits (4 on macOS). Verified at 100%: textures, mipmaps, cutout leaves,
+  night lighting all match.
+- Two z-fighting bugs found in 4b and fixed (both: match Minecraft's terrain GL state exactly):
+  - depth compare must be LessEqual (GL_LEQUAL): coplanar quads in one mesh (grass block side overlay
+    over the dirt side) need the later quad to win.
+  - back-face culling must be on (front = counter-clockwise, same as GL; Metal NDC is y-up like GL):
+    plants are cross models made of coplanar front/back quad pairs that z-fight without culling.
+- 4c done: `RenderSectionManagerMixin` (cancellable `renderLayer` HEAD): on SOLID, capture camera, draw
+  solid + cutout in Metal, composite opaque into the bound framebuffer, cancel Sodium's draw; on CUTOUT,
+  cancel if Metal drew. TRANSLUCENT stays on GL. If Metal fails, nothing is cancelled (GL fallback).
+  `WorldRenderEvents.LAST` hook removed.
+- Key `O` now switches opaque terrain live between Metal and OpenGL (Sodium) (`MetalOverlay.Mode`).
+  F3 line (near the top of the left column) shows the mode.
+- Verified in-game: Metal terrain looks correct; OpenGL mode identical.
+- KNOWN BROKEN (milestone 5): GL depth has no terrain, so entities, water/translucent terrain,
+  particles, block outline show through terrain (caves/mobs visible through the ground).
+- FPS (fullscreen, F3 open, usual method): OpenGL 260-270, Metal ~126. Likely causes, biggest first:
+  1. no culling: Metal draws every loaded section (~3000 meshes) each frame; Sodium draws only its
+     visible render lists and skips faces pointing away (facing ranges).
+  2. `waitUntilCompleted` every frame: CPU and GPU never overlap.
+  3. one draw call per section; full-screen composite pass.
+  Plan: after milestone 5, draw from Sodium's visible render lists (+ facing ranges) before going on.
+
 ## How to measure FPS (from 2026-12-02 on)
 - F3 open (the only way to see FPS), fullscreen-sized window, render distance 12, VSync off, max framerate unlimited.
 - Same world, stand at about XYZ -12 / 76 / -21 facing east (the tree spot from the screenshots).
@@ -81,4 +116,7 @@
 - Baseline (Metal off) under this method: not measured yet.
 
 ## Next step
-- Milestone 4: draw terrain in Metal from these buffers with the right camera matrices and the block atlas.
+- Milestone 5: Metal also writes its depth (R32Float IOSurface, values already equal GL window depth
+  because of the z remap); the GL composite pass writes it with gl_FragDepth so entities, water and
+  particles are occluded by Metal terrain.
+- Then: use Sodium's visible render lists + facing ranges for Metal draws (FPS 126 vs 260 on GL).

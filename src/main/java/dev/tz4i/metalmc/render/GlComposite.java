@@ -19,6 +19,7 @@ import org.lwjgl.opengl.GL31;
 final class GlComposite {
 	private final int program;
 	private final int vao;
+	private final int opacityUniform;
 
 	GlComposite(String vertexSource, String fragmentSource) {
 		int vs = compile(GL20.GL_VERTEX_SHADER, vertexSource);
@@ -39,6 +40,7 @@ final class GlComposite {
 		GL20.glUseProgram(program);
 		GL20.glUniform1i(GL20.glGetUniformLocation(program, "MetalImage"), 0);
 		GL20.glUseProgram(previousProgram);
+		opacityUniform = GL20.glGetUniformLocation(program, "Opacity");
 
 		// Core profile needs a VAO bound to draw, even with no vertex attributes.
 		vao = GL30.glGenVertexArrays();
@@ -56,8 +58,11 @@ final class GlComposite {
 		return shader;
 	}
 
-	/** Blends the rectangle texture over the current framebuffer. Viewport must match the texture size. */
-	void draw(int rectangleTexture) {
+	/**
+	 * Blends the rectangle texture over the current framebuffer, scaled by {@code opacity}
+	 * (the image is premultiplied, so scaling all four channels fades it). Viewport must match the texture size.
+	 */
+	void draw(int rectangleTexture, float opacity) {
 		// Save state that Minecraft does not track (or tracks by "last value set").
 		int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
@@ -79,6 +84,7 @@ final class GlComposite {
 
 		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, rectangleTexture);
 		GlStateManager._glUseProgram(program);
+		GL20.glUniform1f(opacityUniform, opacity);
 		GlStateManager._glBindVertexArray(vao);
 		GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 

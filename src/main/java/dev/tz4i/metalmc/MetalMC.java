@@ -1,11 +1,18 @@
 package dev.tz4i.metalmc;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import dev.tz4i.metalmc.render.MetalOverlay;
 
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 
+import net.minecraft.client.KeyMapping;
+import net.minecraft.network.chat.Component;
+
+import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,8 +59,17 @@ public class MetalMC implements ClientModInitializer {
 			}
 			LOGGER.info("Metal device: {}", MetalNative.nativeDeviceInfo(device));
 
-			// Milestone 2: composite a Metal test image over the world, under the hand and GUI.
-			WorldRenderEvents.LAST.register(context -> MetalOverlay.renderFrame());
+			// Metal terrain is drawn from the Sodium renderLayer mixin (see RenderSectionManagerMixin).
+
+			// Key: switch the opaque terrain between Metal and Sodium's OpenGL renderer at runtime.
+			KeyMapping toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.cycle_view", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_O, "key.categories.metalmc"));
+			ClientTickEvents.END_CLIENT_TICK.register(client -> {
+				while (toggleKey.consumeClick()) {
+					MetalOverlay.Mode mode = MetalOverlay.cycleMode();
+					client.gui.setOverlayMessage(Component.literal("MetalMC terrain: " + mode.label()), false);
+				}
+			});
 		} catch (Throwable t) {
 			device = 0;
 			LOGGER.error("Metal initialization failed; using OpenGL only", t);

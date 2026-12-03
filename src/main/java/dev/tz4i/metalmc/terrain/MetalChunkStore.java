@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 
 import dev.tz4i.metalmc.MetalMC;
 import dev.tz4i.metalmc.MetalNative;
+import dev.tz4i.metalmc.render.MetalOverlay;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -41,7 +42,6 @@ public final class MetalChunkStore {
 	}
 
 	private static long totalBytes;
-	private static long uploadCount;
 	private static boolean failed;
 
 	private MetalChunkStore() {
@@ -57,7 +57,6 @@ public final class MetalChunkStore {
 		long buffer = MetalNative.nativeBufferCreate(MetalMC.device(), vertexData, length);
 		MESHES[pass].put(sectionKey, new SectionMesh(buffer, length, ranges));
 		totalBytes += length;
-		uploadCount++;
 	}
 
 	static void remove(long sectionKey, int pass) {
@@ -108,10 +107,11 @@ public final class MetalChunkStore {
 		if (!MetalMC.isMetalActive()) {
 			return "MetalMC terrain: off";
 		}
-		return String.format("MetalMC terrain: %d MiB in %d meshes (S %d / C %d / T %d), %d uploads",
+		return String.format("MetalMC [%s]: %d MiB, %d meshes (S %d / C %d / T %d), drawn %s",
+				MetalOverlay.mode().label(),
 				totalBytes / (1024 * 1024),
 				MESHES[0].size() + MESHES[1].size() + MESHES[2].size(),
 				MESHES[0].size(), MESHES[1].size(), MESHES[2].size(),
-				uploadCount);
+				MetalOverlay.hasFailed() ? "FAILED" : String.valueOf(MetalOverlay.lastDrawCount()));
 	}
 }

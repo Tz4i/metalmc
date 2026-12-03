@@ -1,0 +1,90 @@
+// MetalMC terrain shader.
+// Copyright 2026 Tz4i. Licensed under the Apache License, Version 2.0.
+//
+// Reads Sodium 0.5.13's compact chunk vertex format (20 bytes per vertex):
+//   offset  0: uint2   position, three 20-bit axes split into high/low 10-bit halves
+//   offset  8: uchar4  color (rgb = tint, a = ambient occlusion shade), normalized
+//   offset 12: ushort2 block texture coordinate: low 15 bits = coordinate / 32768,
+//                      top bit = sign of a small inward bias (see FrameUniforms.texCoordShrink)
+//   offset 16: uchar4  x = block light, y = sky light (lightmap coordinates * 256),
+//                      z = material bits, w = local section index (unused: we draw per section)
+// Positions are relative to the section origin, in [-8, 24) blocks.
+//
+// Material bits: bit 0 = use mipmaps (if 0, bias sampling toward the full-size level),
+//                bits 1-2 = alpha cutoff index into {0, 0.1, 0.5, 1.0}.
+
+#include <metal_stdlib>
+using namespace metal;
+
+struct TerrainVertexIn {
+    uint2   position  [[attribute(0)]];
+    float4  color     [[attribute(1)]];
+    ushort2 texcoord  [[attribute(2)]];
+    uchar4  lightData [[attribute(3)]];
+};
+
+// Must match the 20 floats written by MetalTerrain.prepare().
+struct FrameUniforms {
+    float4x4 viewProjection;  // Metal clip space (depth 0..1), camera-relative world space in
+    float2 texCoordShrink;    // per-axis inward bias applied with the texcoord's sign bit
+    float2 padding;
+};
+
+struct TerrainVertexOut {
+    float4 position [[position]];
+    float4 color;             // tint * lightmap; alpha = AO shade
+    float2 texCoord;
+    float mipBias;
+    float alphaCutoff;
+};
+
+constant float kPositionScale = 32.0 / 1048576.0;  // 20-bit fixed point spanning 32 blocks
+constant float kPositionOffset = -8.0;
+constant float kAlphaCutoffs[4] = { 0.0, 0.1, 0.5, 1.0 };
+
+static float3 decodePosition(uint2 packed) {
+    uint3 high = (uint3(packed.x) >> uint3(0, 10, 20)) & 0x3FFu;
+    uint3 low  = (uint3(packed.y) >> uint3(0, 10, 20)) & 0x3FFu;
+    uint3 fixedPoint = (high << 10) | low;
+    return float3(fixedPoint) * kPositionScale + kPositionOffset;
+}
+
+static float2 decodeTexCoord(ushort2 packed, float2 shrink) {
+    uint2 raw = uint2(packed);
+    float2 coord = float2(raw & 0x7FFFu) / 32768.0;
+    float2 sign = select(float2(-1.0), float2(1.0), (raw >> 15) != 0u);
+    return fma(sign, shrink, coord);
+}
+
+vertex TerrainVertexOut terrain_vertex(TerrainVertexIn in [[stage_in]],
+                                       constant FrameUniforms &frame [[buffer(1)]],
+                                       constant packed_float3 &sectionOffset [[buffer(2)]],
+                                       texture2d<float> lightmap [[texture(0)]]) {
+    constexpr sampler lightSampler(filter::linear, address::clamp_to_edge);
+
+    float3 cameraRelative = decodePosition(in.position) + float3(sectionOffset);
+    float2 lightCoord = float2(in.lightData.xy) / 256.0;
+    uint material = in.lightData.z;
+
+    TerrainVertexOut out;
+    out.position = frame.viewProjection * float4(cameraRelative, 1.0);
+    out.color = in.color * lightmap.sample(lightSampler, lightCoord, level(0));
+    out.texCoord = decodeTexCoord(in.texcoord, frame.texCoordShrink);
+    out.mipBias = (material & 1u) != 0u ? 0.0 : -4.0;
+    out.alphaCutoff = kAlphaCutoffs[(material >> 1) & 3u];
+    return out;
+}
+
+fragment float4 terrain_fragment(TerrainVertexOut in [[stage_in]],
+                                 texture2d<float> blockAtlas [[texture(0)]]) {
+    // Minecraft's block atlas: nearest texels, linear blend between mip levels.
+    constexpr sampler atlasSampler(mag_filter::nearest, min_filter::nearest, mip_filter::linear,
+                                   address::clamp_to_edge);
+
+    float4 texel = blockAtlas.sample(atlasSampler, in.texCoord, bias(in.mipBias));
+    if (texel.a < in.alphaCutoff) {
+        discard_fragment();
+    }
+    float3 rgb = texel.rgb * in.color.rgb * in.color.a;
+    return float4(rgb, 1.0);
+}

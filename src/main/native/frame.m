@@ -1,4 +1,4 @@
-// MetalMC native bridge: the shared Metal/OpenGL frame (IOSurface) and the milestone-2 test draw.
+// MetalMC native bridge: the shared Metal/OpenGL frame (IOSurface) and the terrain draw.
 // Copyright 2026 Tz4i. Licensed under the Apache License, Version 2.0.
 //
 // One IOSurface is the image Metal renders into. The same IOSurface is attached to an
@@ -13,13 +13,31 @@
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/CGLIOSurface.h>
 #import <OpenGL/gl3.h>
+#include <string.h>
 #import "metalmc.h"
+
+// Must match MetalTerrain.DRAW_STRIDE and the layout written in MetalTerrain.buildDrawList.
+typedef struct {
+    uint64_t buffer;     // retained id<MTLBuffer> (owned by the Java chunk store)
+    float offset[3];     // section origin minus camera position
+    uint32_t quadCount;
+    uint32_t reserved[2];
+} MMCDraw;
+_Static_assert(sizeof(MMCDraw) == 32, "MMCDraw must be 32 bytes");
+
+static const NSUInteger kVertexStride = 20;
 
 @interface MMCFrame : NSObject
 @property(nonatomic, strong) id<MTLDevice> device;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
-@property(nonatomic, strong) id<MTLRenderPipelineState> testPipeline;
+@property(nonatomic, strong) id<MTLRenderPipelineState> terrainPipeline;
+@property(nonatomic, strong) id<MTLDepthStencilState> depthLessEqualWrite;
 @property(nonatomic, strong) id<MTLTexture> color;
+@property(nonatomic, strong) id<MTLTexture> depth;
+@property(nonatomic, strong) id<MTLTexture> blockAtlas;   // RGBA8, mipmapped copy of Minecraft's block atlas
+@property(nonatomic, strong) id<MTLTexture> lightmap;     // RGBA8 16x16 copy of Minecraft's lightmap
+@property(nonatomic, strong) id<MTLBuffer> quadIndices;  // 0,1,2, 2,3,0 per quad (uint32)
+@property(nonatomic) NSUInteger quadIndexCapacity;        // in quads
 @property(nonatomic) IOSurfaceRef surface;
 @property(nonatomic) NSUInteger width;
 @property(nonatomic) NSUInteger height;
@@ -31,9 +49,53 @@
         CFRelease(_surface);
     }
 }
+
+- (BOOL)ensureQuadIndices:(NSUInteger)quads {
+    if (quads <= self.quadIndexCapacity) {
+        return YES;
+    }
+    NSUInteger capacity = MAX((NSUInteger)16384, self.quadIndexCapacity);
+    while (capacity < quads) {
+        capacity *= 2;
+    }
+    id<MTLBuffer> buffer = [self.device newBufferWithLength:capacity * 6 * sizeof(uint32_t)
+                                                    options:MTLResourceStorageModeShared];
+    if (buffer == nil) {
+        return NO;
+    }
+    uint32_t *indices = buffer.contents;
+    for (uint32_t q = 0; q < capacity; q++) {
+        uint32_t v = q * 4;
+        uint32_t *i = indices + q * 6;
+        i[0] = v; i[1] = v + 1; i[2] = v + 2;
+        i[3] = v + 2; i[4] = v + 3; i[5] = v;
+    }
+    buffer.label = @"metalmc quad indices";
+    self.quadIndices = buffer;
+    self.quadIndexCapacity = capacity;
+    return YES;
+}
 @end
 
-// Creates the frame object and compiles the test shader from source.
+static MTLVertexDescriptor *terrainVertexDescriptor(void) {
+    MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+    vd.attributes[0].format = MTLVertexFormatUInt2;             // position
+    vd.attributes[0].offset = 0;
+    vd.attributes[1].format = MTLVertexFormatUChar4Normalized;  // color
+    vd.attributes[1].offset = 8;
+    vd.attributes[2].format = MTLVertexFormatUShort2;           // texcoord
+    vd.attributes[2].offset = 12;
+    vd.attributes[3].format = MTLVertexFormatUChar4;            // light + material + section index
+    vd.attributes[3].offset = 16;
+    for (int i = 0; i < 4; i++) {
+        vd.attributes[i].bufferIndex = 0;
+    }
+    vd.layouts[0].stride = kVertexStride;
+    vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+    return vd;
+}
+
+// Creates the frame object and compiles the terrain shader from source.
 // Returns a retained pointer; throws IllegalStateException on failure.
 JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong devicePtr, jstring shaderSource) {
     @autoreleasepool {
@@ -51,30 +113,39 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         }
 
         MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-        desc.label = @"metalmc test triangle";
-        desc.vertexFunction = [library newFunctionWithName:@"test_vertex"];
-        desc.fragmentFunction = [library newFunctionWithName:@"test_fragment"];
-        desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        desc.label = @"metalmc terrain";
+        desc.vertexFunction = [library newFunctionWithName:@"terrain_vertex"];
+        desc.fragmentFunction = [library newFunctionWithName:@"terrain_fragment"];
         if (desc.vertexFunction == nil || desc.fragmentFunction == nil) {
-            mmc_throw(env, @"Metal shader is missing test_vertex or test_fragment");
+            mmc_throw(env, @"Metal shader is missing terrain_vertex or terrain_fragment");
             return 0;
         }
+        desc.vertexDescriptor = terrainVertexDescriptor();
+        desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
         if (pipeline == nil) {
             mmc_throw(env, [NSString stringWithFormat:@"Metal pipeline creation failed: %@", error.localizedDescription]);
             return 0;
         }
 
+        MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
+        // LessEqual like Minecraft's GL_LEQUAL: coplanar quads in the same mesh (e.g. the grass side overlay
+        // drawn over the dirt side) must let the later quad win, or they z-fight.
+        dd.depthCompareFunction = MTLCompareFunctionLessEqual;
+        dd.depthWriteEnabled = YES;
+
         MMCFrame *frame = [MMCFrame new];
         frame.device = device;
         frame.queue = [device newCommandQueue];
         frame.queue.label = @"metalmc";
-        frame.testPipeline = pipeline;
+        frame.terrainPipeline = pipeline;
+        frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
         return (jlong)(intptr_t)CFBridgingRetain(frame);
     }
 }
 
-// (Re)creates the IOSurface and its Metal texture at the given pixel size.
+// (Re)creates the IOSurface, its Metal color texture, and the depth texture at the given pixel size.
 // The GL texture must be re-attached afterwards with nativeFrameAttachGL.
 JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong framePtr, jint width, jint height) {
     @autoreleasepool {
@@ -109,11 +180,26 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
         }
         color.label = @"metalmc frame color";
 
+        MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                       width:(NSUInteger)width
+                                                                                      height:(NSUInteger)height
+                                                                                   mipmapped:NO];
+        dd.usage = MTLTextureUsageRenderTarget;
+        dd.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> depth = [frame.device newTextureWithDescriptor:dd];
+        if (depth == nil) {
+            CFRelease(surface);
+            mmc_throw(env, @"depth texture creation failed");
+            return;
+        }
+        depth.label = @"metalmc frame depth";
+
         if (frame.surface != NULL) {
             CFRelease(frame.surface);
         }
         frame.surface = surface;  // keeps the +1 from IOSurfaceCreate
         frame.color = color;
+        frame.depth = depth;
         frame.width = (NSUInteger)width;
         frame.height = (NSUInteger)height;
     }
@@ -145,13 +231,106 @@ JNIEXPORT jint JNICALL JNI_FN(nativeFrameAttachGL)(JNIEnv *env, jclass cls, jlon
     }
 }
 
-// Milestone 2 test: clear to transparent, draw one triangle, and wait for the GPU so the
-// IOSurface is complete before OpenGL samples it. Returns null on success or an error message.
-JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTest)(JNIEnv *env, jclass cls, jlong framePtr, jfloat time) {
+// (Re)creates the block atlas texture with the given size and mip level count.
+JNIEXPORT void JNICALL JNI_FN(nativeFrameCreateAtlas)(JNIEnv *env, jclass cls, jlong framePtr, jint width, jint height, jint levels) {
     @autoreleasepool {
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
-        if (frame.color == nil) {
-            return mmc_jstring(env, @"frame has no texture (resize not called)");
+        if (width <= 0 || height <= 0 || levels <= 0) {
+            mmc_throw(env, [NSString stringWithFormat:@"bad atlas size %dx%d, %d levels", width, height, levels]);
+            return;
+        }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                       width:(NSUInteger)width
+                                                                                      height:(NSUInteger)height
+                                                                                   mipmapped:NO];
+        td.mipmapLevelCount = (NSUInteger)levels;
+        td.usage = MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> atlas = [frame.device newTextureWithDescriptor:td];
+        if (atlas == nil) {
+            mmc_throw(env, @"block atlas texture creation failed");
+            return;
+        }
+        atlas.label = @"metalmc block atlas";
+        frame.blockAtlas = atlas;
+    }
+}
+
+// Copies one mip level of RGBA8 pixels (tightly packed rows) into the block atlas.
+JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadAtlasLevel)(JNIEnv *env, jclass cls, jlong framePtr, jint level,
+                                                          jint width, jint height, jobject pixels) {
+    @autoreleasepool {
+        MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        const void *data = (*env)->GetDirectBufferAddress(env, pixels);
+        jlong capacity = (*env)->GetDirectBufferCapacity(env, pixels);
+        if (frame.blockAtlas == nil || data == NULL || capacity < (jlong)width * height * 4
+                || level < 0 || (NSUInteger)level >= frame.blockAtlas.mipmapLevelCount) {
+            mmc_throw(env, [NSString stringWithFormat:@"bad atlas upload (level %d, %dx%d)", level, width, height]);
+            return;
+        }
+        [frame.blockAtlas replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)width, (NSUInteger)height)
+                            mipmapLevel:(NSUInteger)level
+                              withBytes:data
+                            bytesPerRow:(NSUInteger)width * 4];
+    }
+}
+
+// Copies Minecraft's 16x16 RGBA8 lightmap. Safe every frame: the previous frame's GPU work is complete.
+JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadLightmap)(JNIEnv *env, jclass cls, jlong framePtr, jobject pixels) {
+    @autoreleasepool {
+        MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        const void *data = (*env)->GetDirectBufferAddress(env, pixels);
+        jlong capacity = (*env)->GetDirectBufferCapacity(env, pixels);
+        if (data == NULL || capacity < 16 * 16 * 4) {
+            mmc_throw(env, @"bad lightmap upload");
+            return;
+        }
+        if (frame.lightmap == nil) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                           width:16
+                                                                                          height:16
+                                                                                       mipmapped:NO];
+            td.usage = MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModeShared;
+            frame.lightmap = [frame.device newTextureWithDescriptor:td];
+            frame.lightmap.label = @"metalmc lightmap";
+        }
+        [frame.lightmap replaceRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0 withBytes:data bytesPerRow:16 * 4];
+    }
+}
+
+// Draws the given chunk meshes into the frame and waits for the GPU, so the IOSurface is
+// complete before OpenGL samples it.
+//   uniforms: 20 floats = FrameUniforms in terrain.metal (view-projection column-major with
+//             Metal's 0..1 depth range, then texCoordShrink.xy and 2 floats of padding)
+//   drawList: direct ByteBuffer of drawCount MMCDraw entries
+// Returns null on success or an error message.
+JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr,
+                                                         jfloatArray uniforms, jobject drawList, jint drawCount) {
+    @autoreleasepool {
+        MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        if (frame.color == nil || frame.depth == nil) {
+            return mmc_jstring(env, @"frame has no textures (resize not called)");
+        }
+        if (frame.blockAtlas == nil || frame.lightmap == nil) {
+            return mmc_jstring(env, @"block atlas or lightmap not uploaded");
+        }
+
+        float frameUniforms[20];
+        (*env)->GetFloatArrayRegion(env, uniforms, 0, 20, frameUniforms);
+
+        const MMCDraw *draws = (*env)->GetDirectBufferAddress(env, drawList);
+        jlong capacity = (*env)->GetDirectBufferCapacity(env, drawList);
+        if (drawCount > 0 && (draws == NULL || capacity < (jlong)drawCount * (jlong)sizeof(MMCDraw))) {
+            return mmc_jstring(env, @"draw list buffer too small or not direct");
+        }
+
+        NSUInteger maxQuads = 0;
+        for (jint i = 0; i < drawCount; i++) {
+            maxQuads = MAX(maxQuads, (NSUInteger)draws[i].quadCount);
+        }
+        if (![frame ensureQuadIndices:maxQuads]) {
+            return mmc_jstring(env, [NSString stringWithFormat:@"could not allocate quad indices for %lu quads", (unsigned long)maxQuads]);
         }
 
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -159,14 +338,40 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTest)(JNIEnv *env, jclass cls, j
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.depthAttachment.texture = frame.depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = 1.0;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
-        cb.label = @"metalmc test frame";
+        cb.label = @"metalmc terrain";
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-        [enc setRenderPipelineState:frame.testPipeline];
-        float t = time;
-        [enc setFragmentBytes:&t length:sizeof(t) atIndex:0];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc setRenderPipelineState:frame.terrainPipeline];
+        [enc setDepthStencilState:frame.depthLessEqualWrite];
+        // Back-face culling like Minecraft's terrain render types. Required, not just an optimisation:
+        // plants (cross models) are made of coplanar front/back quad pairs that z-fight without it.
+        // Metal's NDC matches OpenGL's (y up), so OpenGL's counter-clockwise front faces carry over.
+        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+        [enc setCullMode:MTLCullModeBack];
+        [enc setVertexBytes:frameUniforms length:sizeof(frameUniforms) atIndex:1];
+        [enc setVertexTexture:frame.lightmap atIndex:0];
+        [enc setFragmentTexture:frame.blockAtlas atIndex:0];
+
+        for (jint i = 0; i < drawCount; i++) {
+            const MMCDraw *d = &draws[i];
+            if (d->quadCount == 0 || d->buffer == 0) {
+                continue;
+            }
+            id<MTLBuffer> vertices = (__bridge id<MTLBuffer>)(void *)(uintptr_t)d->buffer;
+            [enc setVertexBuffer:vertices offset:0 atIndex:0];
+            [enc setVertexBytes:d->offset length:sizeof(d->offset) atIndex:2];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                            indexCount:(NSUInteger)d->quadCount * 6
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:frame.quadIndices
+                     indexBufferOffset:0];
+        }
+
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];

@@ -4,8 +4,11 @@
 	"compatibilityLevel": "JAVA_17",
 	"client": [
 		"DebugScreenOverlayMixin",
+		"LightTextureAccessor",
+		"TextureAtlasMixin",
 		"sodium.RenderRegionManagerMixin",
-		"sodium.RenderRegionMixin"
+		"sodium.RenderRegionMixin",
+		"sodium.RenderSectionManagerMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

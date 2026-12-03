@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 3;
+	public static final int ABI_VERSION = 5;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -63,15 +63,29 @@ public final class MetalNative {
 
 	// --- Shared Metal/OpenGL frame (frame.m) ---
 
-	/** Creates the frame object and compiles the test shader. Throws IllegalStateException on failure. */
+	/** Creates the frame object and compiles the terrain shader. Throws IllegalStateException on failure. */
 	public static native long nativeFrameCreate(long device, String metalShaderSource);
 
-	/** (Re)creates the IOSurface + Metal texture at this pixel size. Re-attach the GL texture afterwards. */
+	/** (Re)creates the IOSurface, Metal color texture and depth texture at this pixel size. Re-attach the GL texture afterwards. */
 	public static native void nativeFrameResize(long frame, int width, int height);
 
 	/** Attaches the IOSurface to a GL texture name (GL_TEXTURE_RECTANGLE). Returns 0 or a CGLError code. */
 	public static native int nativeFrameAttachGL(long frame, int glTexture);
 
-	/** Draws the milestone-2 test triangle and waits for the GPU. Returns null or an error message. */
-	public static native String nativeFrameDrawTest(long frame, float time);
+	/** (Re)creates the Metal block atlas texture (RGBA8) with this size and mip level count. */
+	public static native void nativeFrameCreateAtlas(long frame, int width, int height, int levels);
+
+	/** Copies one mip level of tightly packed RGBA8 pixels into the Metal block atlas. */
+	public static native void nativeFrameUploadAtlasLevel(long frame, int level, int width, int height, java.nio.ByteBuffer pixels);
+
+	/** Copies the 16x16 RGBA8 lightmap (1024 bytes) into Metal. */
+	public static native void nativeFrameUploadLightmap(long frame, java.nio.ByteBuffer pixels);
+
+	/**
+	 * Draws chunk meshes into the frame and waits for the GPU. Returns null or an error message.
+	 *
+	 * @param uniforms 20 floats: view-projection (column-major, Metal depth 0..1), texCoordShrink x/y, 2 padding
+	 * @param drawList direct, native-order buffer of {@code drawCount} 32-byte entries (see MetalTerrain)
+	 */
+	public static native String nativeFrameDrawTerrain(long frame, float[] uniforms, java.nio.ByteBuffer drawList, int drawCount);
 }
