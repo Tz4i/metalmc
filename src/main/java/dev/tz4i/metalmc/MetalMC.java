@@ -1,0 +1,65 @@
+package dev.tz4i.metalmc;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Client entrypoint. Loads the native Metal bridge and picks the Metal device.
+ * Any failure here leaves Metal off and the game keeps running on OpenGL.
+ */
+public class MetalMC implements ClientModInitializer {
+	public static final String MOD_ID = "metalmc";
+	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+	private static MetalMcConfig config;
+	private static long device;
+
+	@Override
+	public void onInitializeClient() {
+		config = MetalMcConfig.load();
+
+		String sodiumVersion = FabricLoader.getInstance().getModContainer("sodium")
+				.map(mod -> mod.getMetadata().getVersion().getFriendlyString())
+				.orElse("not loaded");
+		LOGGER.info("MetalMC starting (Sodium {})", sodiumVersion);
+
+		if (!config.enabled) {
+			LOGGER.info("Metal is disabled by config/-Dmetalmc.enabled=false; using OpenGL only");
+			return;
+		}
+
+		String os = System.getProperty("os.name", "");
+		String arch = System.getProperty("os.arch", "");
+		if (!os.toLowerCase().contains("mac") || !arch.equals("aarch64")) {
+			LOGGER.info("Metal needs macOS on Apple Silicon (this is {} / {}); using OpenGL only", os, arch);
+			return;
+		}
+
+		try {
+			MetalNative.load();
+			LOGGER.info("Loaded native library libmetalmc.dylib (ABI {})", MetalNative.ABI_VERSION);
+
+			device = MetalNative.nativeCreateDevice();
+			if (device == 0) {
+				LOGGER.warn("No Metal device found; using OpenGL only");
+				return;
+			}
+			LOGGER.info("Metal device: {}", MetalNative.nativeDeviceInfo(device));
+		} catch (Throwable t) {
+			device = 0;
+			LOGGER.error("Metal initialization failed; using OpenGL only", t);
+		}
+	}
+
+	/** True when Metal is enabled and a device was created. */
+	public static boolean isMetalActive() {
+		return device != 0;
+	}
+
+	public static long device() {
+		return device;
+	}
+}

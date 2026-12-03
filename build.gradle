@@ -4,20 +4,33 @@ plugins {
 }
 
 repositories {
-	// Add repositories to retrieve artifacts from in here.
-	// You should only use this when depending on other mods because
-	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-	// See https://docs.gradle.org/current/userguide/declaring_repositories.html
-	// for more information about repositories.
+	// Sodium comes from the Modrinth maven. Only "maven.modrinth" artifacts are looked up there.
+	exclusiveContent {
+		forRepository {
+			maven {
+				name = 'Modrinth'
+				url = 'https://api.modrinth.com/maven'
+			}
+		}
+		filter {
+			includeGroup 'maven.modrinth'
+		}
+	}
 }
 
 loom {
-	splitEnvironmentSourceSets()
-
 	mods {
-		"modid" {
+		"metalmc" {
 			sourceSet sourceSets.main
-			sourceSet sourceSets.client
+		}
+	}
+
+	runs {
+		client {
+			// Dev only: on Apple Silicon, Loom swaps 1.20.1's LWJGL 3.3.1 for 3.3.2-snapshot,
+			// and Sodium refuses to start on any LWJGL other than 3.3.1 (its check "issue2561").
+			// Real launchers ship 3.3.1, so this flag is not needed outside `./gradlew runClient`.
+			vmArg '-Dsodium.checks.issue2561=false'
 		}
 	}
 }
@@ -28,8 +41,27 @@ dependencies {
 	mappings loom.officialMojangMappings()
 	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
-	// Fabric API. This is technically optional, but you probably want it anyway.
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// We hook into Sodium's chunk renderer (dependency only; no Sodium code is copied into this mod).
+	modImplementation "maven.modrinth:sodium:${project.sodium_version}"
+}
+
+// ---------------------------------------------------------------------------
+// Native bridge: src/main/native/*.m -> build/native/libmetalmc.dylib -> jar:/natives/
+// Only built on macOS. On other systems the jar has no .dylib and the mod
+// stays on OpenGL.
+// ---------------------------------------------------------------------------
+def isMac = System.getProperty('os.name').toLowerCase().contains('mac')
+def nativeLib = layout.buildDirectory.file('native/libmetalmc.dylib')
+
+def buildNative = tasks.register('buildNative', Exec) {
+	description = 'Compiles the Objective-C Metal bridge into libmetalmc.dylib'
+	enabled = isMac
+	inputs.dir('src/main/native')
+	inputs.file('build-native.sh')
+	outputs.file(nativeLib)
+	commandLine 'bash', 'build-native.sh', nativeLib.get().asFile.absolutePath
 }
 
 processResources {
@@ -38,6 +70,10 @@ processResources {
 
 	filesMatching("fabric.mod.json") {
 		expand "version": version
+	}
+
+	from(buildNative) {
+		into 'natives'
 	}
 }
 
@@ -62,6 +98,9 @@ jar {
 	from("LICENSE") {
 		rename { "${it}_$projectName"}
 	}
+	from("NOTICE") {
+		rename { "${it}_$projectName"}
+	}
 }
 
 // configure the maven publication
@@ -72,11 +111,6 @@ publishing {
 		}
 	}
 
-	// See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
 	repositories {
-		// Add repositories to publish to here.
-		// Notice: This block does NOT have the same function as the block in the top level.
-		// The repositories here will be used for publishing your artifact, not for
-		// retrieving dependencies.
 	}
 }

@@ -11,7 +11,7 @@ This is an original project. It is not a port or rewrite of any other mod.
 - Minecraft 1.20.1, Fabric Loader, Fabric API `0.92.x+1.20.1`
 - **Java 17** (1.20.1 requires it), so use **JNI** for native code (no FFM API in Java 17)
 - **Sodium `mc1.20.1-0.5.13`** as a dependency: hook into Sodium's chunk renderer instead of vanilla's
-  - Add it via the Modrinth maven: `https://api.modrinth.com/maven`, artifact `maven.modrinth:sodium:mc1.20.1-0.5.13`
+  - Add it via the Modrinth maven: `https://api.modrinth.com/maven`, artifact `maven.modrinth:sodium:mc1.20.1-0.5.13-fabric`
 - Native side: Objective-C (`.m`) compiled into a `.dylib` with `clang` (Xcode Command Line Tools)
 - Metal shaders: keep them as `.metal` source files in resources and compile them at runtime with
   `newLibraryWithSource:` so the build doesn't need the separate Metal toolchain
@@ -21,7 +21,8 @@ This is an original project. It is not a port or rewrite of any other mod.
 ./                  the mod (Gradle project, git repo)
 src/main/java/      Java + mixins
 src/main/native/    Objective-C bridge (JNI)
-src/main/resources/ fabric.mod.json, mixins json, .metal shaders, built .dylib
+src/main/resources/ fabric.mod.json, mixins json, .metal shaders
+build/native/       built libmetalmc.dylib (Gradle bundles it into the jar at natives/)
 references/         other projects to learn from (NOT part of the mod, ignored by git)
 docs/NOTES.md       progress log: update at the end of every session
 ```
@@ -42,12 +43,12 @@ docs/NOTES.md       progress log: update at the end of every session
 - Run the game: `./gradlew runClient`
 - Generate Minecraft source to read: `./gradlew genSources`
 - Game log: `run/logs/latest.log`  ·  Crash reports: `run/crash-reports/`
-- Native build: (to be added as `build-native.sh` in milestone 1)
+- Native build: `./build-native.sh` (Gradle runs it automatically on macOS via task `buildNative`)
 
 ## How we work
 - I (the user) test in-game and tell you what I see, or send screenshots. Rendering bugs often have no error. Ask me exactly what to look at.
 - Make small changes, then build, then I test. Don't stack many untested changes.
-- Always keep a way to turn Metal off (config option or `-Dmetalmod.enabled=false`) so the game still runs on OpenGL.
+- Always keep a way to turn Metal off (config option or `-Dmetalmc.enabled=false`) so the game still runs on OpenGL.
 - At the end of each session, update `docs/NOTES.md`: what works, what's broken, next step.
 
 ## Milestones

@@ -45,3 +45,7 @@ references/
 # macOS
 .DS_Store
 *.dylib
+
+# editor swap files
+*.swp
+*.swo
