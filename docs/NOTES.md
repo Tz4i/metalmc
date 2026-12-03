@@ -162,7 +162,7 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   Ideas for milestone 7: one big vertex arena + far fewer draws (indirect / multi-draw), render to
   private compressed textures and copy to the IOSurfaces only if that is cheaper overall.
 
-## Milestone 6 (in progress)
+## Milestone 6 done (2026-12-02): fog, animated textures, translucent terrain
 - 6.1 fog done (2026-12-02): `FrameUniforms` is now 28 floats: + fogStart/End (RenderSystem.getShaderFogStart/End),
   fogColor (getShaderFogColor, alpha = weight), fogShape (getShaderFogShape().getIndex(), uint).
   Vertex shader: fog distance (sphere = length, cylinder = max(length(xz), |y|)); fragment: smoothstep
@@ -181,5 +181,25 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   effect. HUD shows animated regions per second (per-frame count is ~always 0: animations tick at 20 Hz).
   Verified: lava etc. animate like OpenGL.
 
+- 6.3 translucent terrain done (2026-12-02), works but costs ~0.9 ms/frame:
+  - At `renderLayer(TRANSLUCENT)` (after OpenGL drew entities), if Metal drew the opaque terrain this
+    frame and Fabulous graphics is off (`Minecraft.useShaderTransparency()`):
+    1. `GlDepthCopy`: full-screen GL draw of the main target's depth texture into an R32F IOSurface
+       (`glDepthIn`, per target), Y-flipped (GL writes row 0 = bottom, Metal reads row 0 = top;
+       verified standalone), then `glFlush`.
+    2. Metal translucent command buffer: `depth_load_fragment` writes glDepthIn into the depth buffer
+       ([[depth(any)]], depth func always), then translucent sections far to near (reverse of the opaque
+       visible list), pipeline variant `kTranslucent` = premultiplied output, blending ONE /
+       ONE_MINUS_SRC_ALPHA, depth LEQUAL + write (vanilla semantics). Outputs transColor + transDepth.
+    3. `GlComposite` blends transColor over the frame and writes transDepth via gl_FragDepth.
+  - Each target now has 5 shared images: color, depth, glDepthIn, transColor, transDepth (ABI 13).
+  - Verified: water/glass identical to OpenGL, mob standing in water, underwater view of the surface.
+  - Same spot: OpenGL 326 FPS / 2.70 ms; Metal scheduled 226 FPS / 4.19 ms; Metal completed 166 FPS /
+    6.71 ms. Real GPU time (completed mode): opaque 1.73 ms, translucent 1.14 ms. In scheduled mode the
+    translucent "gpu" number (3.11) includes waiting for GL's depth copy, so it's inflated.
+
 ## Next step
-- 6.2: animated textures in Metal; 6.3: translucent terrain (water/glass/ice) in Metal.
+- Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
+  ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)
+- Milestone 7: performance (fewer draws via one vertex arena, cheaper translucent hand-off, skip GL
+  chunk uploads once Metal draws everything).

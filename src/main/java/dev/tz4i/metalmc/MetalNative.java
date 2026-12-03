@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 12;
+	public static final int ABI_VERSION = 13;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -69,8 +69,12 @@ public final class MetalNative {
 	/** (Re)creates the IOSurface, Metal color texture and depth texture at this pixel size. Re-attach the GL texture afterwards. */
 	public static native void nativeFrameResize(long frame, int width, int height);
 
-	/** Attaches target {@code index}'s color (BGRA8) and depth (R32F) IOSurfaces to two GL texture names (GL_TEXTURE_RECTANGLE). Returns 0 or a CGLError code. */
-	public static native int nativeFrameAttachGL(long frame, int index, int glColorTexture, int glDepthTexture);
+	/**
+	 * Attaches target {@code index}'s IOSurfaces to GL texture names (GL_TEXTURE_RECTANGLE), in this order:
+	 * color (BGRA8), depth (R32F), glDepthIn (R32F), transColor (BGRA8), transDepth (R32F).
+	 * Returns 0 or a CGLError code.
+	 */
+	public static native int nativeFrameAttachGL(long frame, int index, int[] glTextures);
 
 	/** (Re)creates the Metal block atlas texture (RGBA8) with this size and mip level count. */
 	public static native void nativeFrameCreateAtlas(long frame, int width, int height, int levels);
@@ -98,5 +102,13 @@ public final class MetalNative {
 	 * @param timings  out: 3 floats in ms: CPU encode+commit, CPU wait, GPU execution time (latest known)
 	 */
 	public static native String nativeFrameDrawTerrain(long frame, int index, int syncMode, float[] uniforms,
+			java.nio.ByteBuffer drawList, int drawCount, float[] timings);
+
+	/**
+	 * Draws translucent terrain into target {@code index}'s translucent images, depth-tested against OpenGL's
+	 * depth, which must already be copied into the target's glDepthIn image (and flushed). Same parameters as
+	 * {@link #nativeFrameDrawTerrain}; draws must be pass 2, ordered far to near.
+	 */
+	public static native String nativeFrameDrawTranslucent(long frame, int index, int syncMode, float[] uniforms,
 			java.nio.ByteBuffer drawList, int drawCount, float[] timings);
 }

@@ -15,9 +15,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Replaces Sodium's OpenGL draw of the solid and cutout terrain passes with the Metal image.
- * Sodium calls renderLayer(SOLID) and then renderLayer(CUTOUT) back to back; Metal draws both
- * passes at SOLID, and CUTOUT is skipped if Metal drew. TRANSLUCENT stays on OpenGL for now.
+ * Replaces Sodium's OpenGL terrain draws with Metal.
+ * Sodium calls renderLayer(SOLID) and then renderLayer(CUTOUT) back to back; Metal draws both passes at
+ * SOLID, and CUTOUT is skipped if Metal drew. renderLayer(TRANSLUCENT) comes later in the frame, after
+ * entities; Metal draws it there (against OpenGL's depth) if it drew the opaque terrain this frame.
  * If Metal is off or fails, nothing is cancelled and Sodium draws as usual.
  */
 @Mixin(value = RenderSectionManager.class, remap = false)
@@ -41,6 +42,11 @@ public abstract class RenderSectionManagerMixin {
 				ci.cancel();
 			}
 			metalmc$metalDrewOpaque = false;
+		} else if (pass == DefaultTerrainRenderPasses.TRANSLUCENT) {
+			TerrainCamera.capture(matrices.projection(), matrices.modelView(), x, y, z);
+			if (MetalOverlay.drawTranslucentTerrain()) {
+				ci.cancel();
+			}
 		}
 	}
 }

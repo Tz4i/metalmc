@@ -53,6 +53,9 @@ constant float kAlphaCutoffs[4] = { 0.0, 0.1, 0.5, 1.0 };
 // removes discard_fragment() entirely, which lets Apple GPUs skip shading hidden pixels (hidden
 // surface removal only works for pipelines whose fragment shader cannot discard).
 constant bool kAlphaTest [[function_constant(0)]];
+// Set for the translucent pass: output premultiplied alpha (texture alpha) for blending, like vanilla's
+// translucent shader (no alpha test there either).
+constant bool kTranslucent [[function_constant(1)]];
 
 static float3 decodePosition(uint2 packed) {
     uint3 high = (uint3(packed.x) >> uint3(0, 10, 20)) & 0x3FFu;
@@ -124,8 +127,34 @@ fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
         discard_fragment();
     }
     TerrainFragmentOut out;
-    float3 shaded = texel.rgb * in.color.rgb * in.color.a;
-    out.color = float4(applyFog(shaded, in.fogDistance, frame), 1.0);
+    float3 shaded = applyFog(texel.rgb * in.color.rgb * in.color.a, in.fogDistance, frame);
+    out.color = kTranslucent ? float4(shaded * texel.a, texel.a) : float4(shaded, 1.0);
     out.depth = in.position.z;
+    return out;
+}
+
+// ---- Depth load for the translucent pass ----
+// A full-screen triangle that copies OpenGL's depth buffer (terrain + entities), which OpenGL wrote into a
+// shared R32Float image already flipped to Metal's row order, into the depth attachment.
+
+struct FullscreenOut {
+    float4 position [[position]];
+};
+
+vertex FullscreenOut fullscreen_vertex(uint vid [[vertex_id]]) {
+    float2 p = float2(float((vid << 1) & 2), float(vid & 2));
+    FullscreenOut out;
+    out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+struct DepthOnlyOut {
+    float depth [[depth(any)]];
+};
+
+fragment DepthOnlyOut depth_load_fragment(FullscreenOut in [[stage_in]],
+                                          texture2d<float, access::read> glDepth [[texture(0)]]) {
+    DepthOnlyOut out;
+    out.depth = glDepth.read(uint2(in.position.xy)).r;
     return out;
 }

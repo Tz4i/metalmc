@@ -11,7 +11,13 @@
 // Orientation: Metal writes row 0 at the TOP of the image; GL treats row 0 as the BOTTOM.
 // The GL composite shader flips Y when sampling.
 //
-// Double buffering: there are two MMCTargets (color + depth IOSurfaces + lightmap). Frame N draws into
+// Translucent terrain (water, glass, ...) is drawn later in the frame, after OpenGL has drawn entities:
+//   glDepthIn:  R32Float, OpenGL's depth buffer (terrain + entities) copied in by OpenGL, Y-flipped so
+//               that Metal reads it with plain pixel coordinates. Loaded into Metal's depth buffer first.
+//   transColor: BGRA8, the blended translucent layer (premultiplied; transparent where nothing was drawn)
+//   transDepth: R32Float, the depth of the nearest translucent surface (1.0 where none)
+//
+// Double buffering: there are two MMCTargets (all the images above + a lightmap). Frame N draws into
 // target N % 2, so Metal never overwrites the images OpenGL may still be reading from the previous frame.
 //
 // Sync modes (chosen per frame by the Java side):
@@ -34,7 +40,7 @@ typedef struct {
     float offset[3];     // section origin minus camera position
     uint32_t quadCount;
     uint32_t firstVertex;  // start of this draw inside the section's vertex buffer
-    uint32_t pass;         // 0 = solid (no alpha test), 1 = cutout (alpha test). Draws are sorted by pass.
+    uint32_t pass;         // 0 = solid, 1 = cutout (alpha test), 2 = translucent (blended). Sorted by pass.
 } MMCDraw;
 _Static_assert(sizeof(MMCDraw) == 32, "MMCDraw must be 32 bytes");
 
@@ -57,15 +63,21 @@ static const NSUInteger kMaxPendingAtlasBytes = 64u * 1024u * 1024u;
 @property(nonatomic, strong) id<MTLTexture> color;        // on surface
 @property(nonatomic, strong) id<MTLTexture> depthOut;     // on depthSurface
 @property(nonatomic, strong) id<MTLTexture> lightmap;     // RGBA8 16x16 copy of Minecraft's lightmap
+@property(nonatomic) IOSurfaceRef glDepthSurface;         // R32Float, written by OpenGL
+@property(nonatomic) IOSurfaceRef transSurface;           // BGRA8
+@property(nonatomic) IOSurfaceRef transDepthSurface;      // R32Float
+@property(nonatomic, strong) id<MTLTexture> glDepthIn;
+@property(nonatomic, strong) id<MTLTexture> transColor;
+@property(nonatomic, strong) id<MTLTexture> transDepthOut;
 @end
 
 @implementation MMCTarget
 - (void)dealloc {
-    if (_surface != NULL) {
-        CFRelease(_surface);
-    }
-    if (_depthSurface != NULL) {
-        CFRelease(_depthSurface);
+    IOSurfaceRef surfaces[] = { _surface, _depthSurface, _glDepthSurface, _transSurface, _transDepthSurface };
+    for (size_t i = 0; i < sizeof(surfaces) / sizeof(surfaces[0]); i++) {
+        if (surfaces[i] != NULL) {
+            CFRelease(surfaces[i]);
+        }
     }
 }
 @end
@@ -77,6 +89,9 @@ static const int kTargetCount = 2;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) id<MTLRenderPipelineState> solidPipeline;   // fragment shader without discard
 @property(nonatomic, strong) id<MTLRenderPipelineState> cutoutPipeline;  // fragment shader with alpha test
+@property(nonatomic, strong) id<MTLRenderPipelineState> translucentPipeline;  // premultiplied alpha blending
+@property(nonatomic, strong) id<MTLRenderPipelineState> depthLoadPipeline;    // copies glDepthIn into the depth buffer
+@property(nonatomic, strong) id<MTLDepthStencilState> depthAlwaysWrite;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthLessEqualWrite;
 @property(nonatomic, strong) id<MTLTexture> depth;        // Depth32Float, private; shared by both targets (same queue)
 @property(nonatomic, strong) id<MTLTexture> blockAtlas;   // RGBA8, mipmapped copy of Minecraft's block atlas
@@ -91,6 +106,7 @@ static const int kTargetCount = 2;
 @property(nonatomic) NSUInteger height;
 // Written by command buffer completion handlers (another thread), read on the render thread.
 @property(atomic) float lastGpuMillis;
+@property(atomic) float lastTranslucentGpuMillis;
 @property(atomic, copy) NSString *lastAsyncError;
 @end
 
@@ -158,14 +174,19 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
             return 0;
         }
 
-        id<MTLRenderPipelineState> pipelines[2] = { nil, nil };
-        for (int alphaTest = 0; alphaTest < 2; alphaTest++) {
+        // Terrain pipeline variants, specialised with function constants:
+        //   0 solid: no alpha test (keeps hidden surface removal), 1 cutout: alpha test,
+        //   2 translucent: premultiplied output with alpha blending.
+        id<MTLRenderPipelineState> pipelines[3] = { nil, nil, nil };
+        for (int variant = 0; variant < 3; variant++) {
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
-            bool value = alphaTest != 0;
-            [constants setConstantValue:&value type:MTLDataTypeBool atIndex:0];
+            bool alphaTest = variant == 1;
+            bool translucent = variant == 2;
+            [constants setConstantValue:&alphaTest type:MTLDataTypeBool atIndex:0];
+            [constants setConstantValue:&translucent type:MTLDataTypeBool atIndex:1];
 
             MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-            desc.label = alphaTest ? @"metalmc terrain cutout" : @"metalmc terrain solid";
+            desc.label = variant == 0 ? @"metalmc terrain solid" : variant == 1 ? @"metalmc terrain cutout" : @"metalmc terrain translucent";
             desc.vertexFunction = [library newFunctionWithName:@"terrain_vertex"];
             desc.fragmentFunction = [library newFunctionWithName:@"terrain_fragment" constantValues:constants error:&error];
             if (desc.vertexFunction == nil || desc.fragmentFunction == nil) {
@@ -177,11 +198,42 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
             desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             desc.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
             desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-            pipelines[alphaTest] = [device newRenderPipelineStateWithDescriptor:desc error:&error];
-            if (pipelines[alphaTest] == nil) {
+            if (translucent) {
+                // Premultiplied "over", like vanilla's translucent blending (SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
+                // with the alpha already multiplied in by the shader.
+                MTLRenderPipelineColorAttachmentDescriptor *c = desc.colorAttachments[0];
+                c.blendingEnabled = YES;
+                c.sourceRGBBlendFactor = MTLBlendFactorOne;
+                c.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                c.sourceAlphaBlendFactor = MTLBlendFactorOne;
+                c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            }
+            pipelines[variant] = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+            if (pipelines[variant] == nil) {
                 mmc_throw(env, [NSString stringWithFormat:@"Metal pipeline creation failed: %@", error.localizedDescription]);
                 return 0;
             }
+        }
+
+        // Depth-load pass for translucent terrain: a full-screen triangle that writes OpenGL's depth
+        // (glDepthIn) into the depth buffer. It writes no color.
+        MTLRenderPipelineDescriptor *loadDesc = [MTLRenderPipelineDescriptor new];
+        loadDesc.label = @"metalmc depth load";
+        loadDesc.vertexFunction = [library newFunctionWithName:@"fullscreen_vertex"];
+        loadDesc.fragmentFunction = [library newFunctionWithName:@"depth_load_fragment"];
+        if (loadDesc.vertexFunction == nil || loadDesc.fragmentFunction == nil) {
+            mmc_throw(env, @"Metal shader is missing fullscreen_vertex or depth_load_fragment");
+            return 0;
+        }
+        loadDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        loadDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+        loadDesc.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
+        loadDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+        loadDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        id<MTLRenderPipelineState> depthLoad = [device newRenderPipelineStateWithDescriptor:loadDesc error:&error];
+        if (depthLoad == nil) {
+            mmc_throw(env, [NSString stringWithFormat:@"Metal depth load pipeline failed: %@", error.localizedDescription]);
+            return 0;
         }
 
         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
@@ -196,7 +248,13 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         frame.queue.label = @"metalmc";
         frame.solidPipeline = pipelines[0];
         frame.cutoutPipeline = pipelines[1];
+        frame.translucentPipeline = pipelines[2];
+        frame.depthLoadPipeline = depthLoad;
         frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
+        MTLDepthStencilDescriptor *always = [MTLDepthStencilDescriptor new];
+        always.depthCompareFunction = MTLCompareFunctionAlways;
+        always.depthWriteEnabled = YES;
+        frame.depthAlwaysWrite = [device newDepthStencilStateWithDescriptor:always];
 
         NSMutableArray<MMCTarget *> *targets = [NSMutableArray array];
         for (int i = 0; i < kTargetCount; i++) {
@@ -261,6 +319,31 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
 
         for (int i = 0; i < kTargetCount; i++) {
             MMCTarget *target = frame.targets[i];
+
+            // Translucent-pass images.
+            IOSurfaceRef glDepthSurface = createSurface(width, height, 'L00f');
+            IOSurfaceRef transSurface = createSurface(width, height, 'BGRA');
+            IOSurfaceRef transDepthSurface = createSurface(width, height, 'L00f');
+            id<MTLTexture> glDepthIn = glDepthSurface ? surfaceTexture(frame.device, glDepthSurface, MTLPixelFormatR32Float, width, height) : nil;
+            id<MTLTexture> transColor = transSurface ? surfaceTexture(frame.device, transSurface, MTLPixelFormatBGRA8Unorm, width, height) : nil;
+            id<MTLTexture> transDepthOut = transDepthSurface ? surfaceTexture(frame.device, transDepthSurface, MTLPixelFormatR32Float, width, height) : nil;
+            if (glDepthIn == nil || transColor == nil || transDepthOut == nil) {
+                if (glDepthSurface) CFRelease(glDepthSurface);
+                if (transSurface) CFRelease(transSurface);
+                if (transDepthSurface) CFRelease(transDepthSurface);
+                mmc_throw(env, [NSString stringWithFormat:@"translucent IOSurface creation failed for %dx%d", width, height]);
+                return;
+            }
+            if (target.glDepthSurface != NULL) CFRelease(target.glDepthSurface);
+            if (target.transSurface != NULL) CFRelease(target.transSurface);
+            if (target.transDepthSurface != NULL) CFRelease(target.transDepthSurface);
+            target.glDepthSurface = glDepthSurface;
+            target.transSurface = transSurface;
+            target.transDepthSurface = transDepthSurface;
+            target.glDepthIn = glDepthIn;
+            target.transColor = transColor;
+            target.transDepthOut = transDepthOut;
+
             IOSurfaceRef surface = createSurface(width, height, 'BGRA');
             IOSurfaceRef depthSurface = createSurface(width, height, 'L00f');  // one 32-bit float component
             id<MTLTexture> color = surface ? surfaceTexture(frame.device, surface, MTLPixelFormatBGRA8Unorm, width, height) : nil;
@@ -302,12 +385,13 @@ static CGLError attachSurface(CGLContextObj ctx, GLuint texture, IOSurfaceRef su
     return err;
 }
 
-// Attaches one target's color and depth IOSurfaces to the given GL texture names (GL_TEXTURE_RECTANGLE).
+// Attaches one target's IOSurfaces to GL texture names (GL_TEXTURE_RECTANGLE), in this order:
+// color, depth, glDepthIn, transColor, transDepth.
 // Must be called on the render thread with Minecraft's GL context current.
 // Returns 0 on success, otherwise the CGLError code (or -1 if no GL context is current / bad index).
 // Leaves the GL_TEXTURE_RECTANGLE binding of the active unit as it was.
 JNIEXPORT jint JNICALL JNI_FN(nativeFrameAttachGL)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
-                                                   jint colorTexture, jint depthTexture) {
+                                                   jintArray glTextures) {
     @autoreleasepool {
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
         CGLContextObj ctx = CGLGetCurrentContext();
@@ -321,10 +405,19 @@ JNIEXPORT jint JNICALL JNI_FN(nativeFrameAttachGL)(JNIEnv *env, jclass cls, jlon
         GLint previous = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previous);
         GLsizei w = (GLsizei)frame.width, h = (GLsizei)frame.height;
-        CGLError err = attachSurface(ctx, (GLuint)colorTexture, target.surface, w, h,
-                                     GL_RGBA8, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV);
-        if (err == kCGLNoError) {
-            err = attachSurface(ctx, (GLuint)depthTexture, target.depthSurface, w, h, GL_R32F, GL_RED, GL_FLOAT);
+        jint names[5];
+        if ((*env)->GetArrayLength(env, glTextures) < 5) {
+            return -1;
+        }
+        (*env)->GetIntArrayRegion(env, glTextures, 0, 5, names);
+        IOSurfaceRef surfaces[5] = { target.surface, target.depthSurface, target.glDepthSurface,
+                                     target.transSurface, target.transDepthSurface };
+        BOOL isColor[5] = { YES, NO, NO, YES, NO };
+        CGLError err = kCGLNoError;
+        for (int i = 0; i < 5 && err == kCGLNoError; i++) {
+            err = isColor[i]
+                ? attachSurface(ctx, (GLuint)names[i], surfaces[i], w, h, GL_RGBA8, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV)
+                : attachSurface(ctx, (GLuint)names[i], surfaces[i], w, h, GL_R32F, GL_RED, GL_FLOAT);
         }
         glBindTexture(GL_TEXTURE_RECTANGLE, (GLuint)previous);
         return (jint)err;
@@ -462,6 +555,120 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadLightmap)(JNIEnv *env, jclass cls
     }
 }
 
+static id<MTLRenderPipelineState> pipelineForPass(MMCFrame *frame, uint32_t pass) {
+    return pass == 0 ? frame.solidPipeline : pass == 1 ? frame.cutoutPipeline : frame.translucentPipeline;
+}
+
+// Shared encoder state for all terrain draws.
+static void setTerrainState(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc, const float *uniforms) {
+    [enc setDepthStencilState:frame.depthLessEqualWrite];
+    // Back-face culling like Minecraft's terrain render types. Required, not just an optimisation:
+    // plants (cross models) are made of coplanar front/back quad pairs that z-fight without it.
+    // Metal's NDC matches OpenGL's (y up), so OpenGL's counter-clockwise front faces carry over.
+    [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+    [enc setCullMode:MTLCullModeBack];
+    [enc setVertexBytes:uniforms length:28 * sizeof(float) atIndex:1];
+    [enc setFragmentBytes:uniforms length:28 * sizeof(float) atIndex:1];
+    [enc setVertexTexture:target.lightmap atIndex:0];
+    [enc setFragmentTexture:frame.blockAtlas atIndex:0];
+}
+
+// Encodes the draw list, switching pipelines when the pass changes (draws are sorted by pass).
+static void encodeDraws(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount) {
+    uint32_t currentPass = UINT32_MAX;
+    for (jint i = 0; i < drawCount; i++) {
+        const MMCDraw *d = &draws[i];
+        if (d->quadCount == 0 || d->buffer == 0) {
+            continue;
+        }
+        if (d->pass != currentPass) {
+            currentPass = d->pass;
+            [enc setRenderPipelineState:pipelineForPass(frame, currentPass)];
+        }
+        id<MTLBuffer> vertices = (__bridge id<MTLBuffer>)(void *)(uintptr_t)d->buffer;
+        [enc setVertexBuffer:vertices offset:(NSUInteger)d->firstVertex * kVertexStride atIndex:0];
+        [enc setVertexBytes:d->offset length:sizeof(d->offset) atIndex:2];
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:(NSUInteger)d->quadCount * 6
+                         indexType:MTLIndexTypeUInt32
+                       indexBuffer:frame.quadIndices
+                 indexBufferOffset:0];
+    }
+}
+
+// Common checks for the draw functions. Returns an error message or nil.
+static NSString *validateDraw(MMCFrame *frame, jint index, JNIEnv *env, jobject drawList, jint drawCount,
+                              const MMCDraw **outDraws) {
+    NSString *asyncError = frame.lastAsyncError;
+    if (asyncError != nil) {
+        return asyncError;
+    }
+    if (index < 0 || index >= kTargetCount) {
+        return @"bad target index";
+    }
+    MMCTarget *target = frame.targets[index];
+    if (target.color == nil || target.depthOut == nil || target.transColor == nil || frame.depth == nil) {
+        return @"frame has no textures (resize not called)";
+    }
+    if (frame.blockAtlas == nil) {
+        return @"block atlas not uploaded";
+    }
+    const MMCDraw *draws = (*env)->GetDirectBufferAddress(env, drawList);
+    jlong capacity = (*env)->GetDirectBufferCapacity(env, drawList);
+    if (drawCount > 0 && (draws == NULL || capacity < (jlong)drawCount * (jlong)sizeof(MMCDraw))) {
+        return @"draw list buffer too small or not direct";
+    }
+    NSUInteger maxQuads = 0;
+    for (jint i = 0; i < drawCount; i++) {
+        maxQuads = MAX(maxQuads, (NSUInteger)draws[i].quadCount);
+    }
+    if (![frame ensureQuadIndices:maxQuads]) {
+        return [NSString stringWithFormat:@"could not allocate quad indices for %lu quads", (unsigned long)maxQuads];
+    }
+    *outDraws = draws;
+    return nil;
+}
+
+// Commits, waits per syncMode, and reports timings (CPU encode, CPU wait, latest GPU time).
+static NSString *commitAndWait(MMCFrame *frame, id<MTLCommandBuffer> cb, jint syncMode, BOOL translucent,
+                               uint64_t tStart, JNIEnv *env, jfloatArray timings) {
+    __weak MMCFrame *weakFrame = frame;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        MMCFrame *f = weakFrame;
+        if (f == nil) {
+            return;
+        }
+        if (done.status == MTLCommandBufferStatusCompleted) {
+            float ms = (float)((done.GPUEndTime - done.GPUStartTime) * 1000.0);
+            if (translucent) {
+                f.lastTranslucentGpuMillis = ms;
+            } else {
+                f.lastGpuMillis = ms;
+            }
+        } else {
+            f.lastAsyncError = [NSString stringWithFormat:@"command buffer failed: %@", done.error.localizedDescription];
+        }
+    }];
+    [cb commit];
+    uint64_t tCommitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (syncMode == 1) {
+        [cb waitUntilScheduled];
+    } else {
+        [cb waitUntilCompleted];
+    }
+    uint64_t tDone = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    float t[3] = {
+        (float)(tCommitted - tStart) / 1.0e6f,
+        (float)(tDone - tCommitted) / 1.0e6f,
+        translucent ? frame.lastTranslucentGpuMillis : frame.lastGpuMillis,
+    };
+    (*env)->SetFloatArrayRegion(env, timings, 0, 3, t);
+    if (syncMode != 1 && cb.status != MTLCommandBufferStatusCompleted) {
+        return [NSString stringWithFormat:@"command buffer failed: %@", cb.error.localizedDescription];
+    }
+    return nil;
+}
+
 // Draws the given chunk meshes into target `index` and waits according to `syncMode` (see top of file).
 //   uniforms: 28 floats = FrameUniforms in terrain.metal (view-projection column-major with
 //             Metal's 0..1 depth range, texCoordShrink, fog parameters; see the shader)
@@ -474,37 +681,14 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
-        NSString *asyncError = frame.lastAsyncError;
-        if (asyncError != nil) {
-            return mmc_jstring(env, asyncError);
-        }
-        if (index < 0 || index >= kTargetCount) {
-            return mmc_jstring(env, @"bad target index");
+        const MMCDraw *draws = NULL;
+        NSString *problem = validateDraw(frame, index, env, drawList, drawCount, &draws);
+        if (problem != nil) {
+            return mmc_jstring(env, problem);
         }
         MMCTarget *target = frame.targets[index];
-        if (target.color == nil || target.depthOut == nil || frame.depth == nil) {
-            return mmc_jstring(env, @"frame has no textures (resize not called)");
-        }
-        if (frame.blockAtlas == nil) {
-            return mmc_jstring(env, @"block atlas not uploaded");
-        }
-
         float frameUniforms[28];
         (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
-
-        const MMCDraw *draws = (*env)->GetDirectBufferAddress(env, drawList);
-        jlong capacity = (*env)->GetDirectBufferCapacity(env, drawList);
-        if (drawCount > 0 && (draws == NULL || capacity < (jlong)drawCount * (jlong)sizeof(MMCDraw))) {
-            return mmc_jstring(env, @"draw list buffer too small or not direct");
-        }
-
-        NSUInteger maxQuads = 0;
-        for (jint i = 0; i < drawCount; i++) {
-            maxQuads = MAX(maxQuads, (NSUInteger)draws[i].quadCount);
-        }
-        if (![frame ensureQuadIndices:maxQuads]) {
-            return mmc_jstring(env, [NSString stringWithFormat:@"could not allocate quad indices for %lu quads", (unsigned long)maxQuads]);
-        }
 
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = target.color;
@@ -524,72 +708,65 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         cb.label = @"metalmc terrain";
         encodeAtlasUpdates(frame, cb);
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-        uint32_t currentPass = 0;
-        [enc setRenderPipelineState:frame.solidPipeline];
-        [enc setDepthStencilState:frame.depthLessEqualWrite];
-        // Back-face culling like Minecraft's terrain render types. Required, not just an optimisation:
-        // plants (cross models) are made of coplanar front/back quad pairs that z-fight without it.
-        // Metal's NDC matches OpenGL's (y up), so OpenGL's counter-clockwise front faces carry over.
-        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
-        [enc setCullMode:MTLCullModeBack];
-        [enc setVertexBytes:frameUniforms length:sizeof(frameUniforms) atIndex:1];
-        [enc setFragmentBytes:frameUniforms length:sizeof(frameUniforms) atIndex:1];
-        [enc setVertexTexture:target.lightmap atIndex:0];
-        [enc setFragmentTexture:frame.blockAtlas atIndex:0];
-
-        for (jint i = 0; i < drawCount; i++) {
-            const MMCDraw *d = &draws[i];
-            if (d->quadCount == 0 || d->buffer == 0) {
-                continue;
-            }
-            if (d->pass != currentPass) {
-                currentPass = d->pass;
-                [enc setRenderPipelineState:currentPass == 0 ? frame.solidPipeline : frame.cutoutPipeline];
-            }
-            id<MTLBuffer> vertices = (__bridge id<MTLBuffer>)(void *)(uintptr_t)d->buffer;
-            [enc setVertexBuffer:vertices offset:(NSUInteger)d->firstVertex * kVertexStride atIndex:0];
-            [enc setVertexBytes:d->offset length:sizeof(d->offset) atIndex:2];
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                            indexCount:(NSUInteger)d->quadCount * 6
-                             indexType:MTLIndexTypeUInt32
-                           indexBuffer:frame.quadIndices
-                     indexBufferOffset:0];
-        }
-
+        setTerrainState(frame, target, enc, frameUniforms);
+        encodeDraws(frame, enc, draws, drawCount);
         [enc endEncoding];
 
-        // GPU time and errors are recorded when the GPU finishes (on a Metal thread), and read later.
-        __weak MMCFrame *weakFrame = frame;
-        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            MMCFrame *f = weakFrame;
-            if (f == nil) {
-                return;
-            }
-            if (done.status == MTLCommandBufferStatusCompleted) {
-                f.lastGpuMillis = (float)((done.GPUEndTime - done.GPUStartTime) * 1000.0);
-            } else {
-                f.lastAsyncError = [NSString stringWithFormat:@"command buffer failed: %@", done.error.localizedDescription];
-            }
-        }];
-        [cb commit];
-        uint64_t tCommitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        if (syncMode == 1) {
-            [cb waitUntilScheduled];
-        } else {
-            [cb waitUntilCompleted];
-        }
-        uint64_t tDone = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        NSString *error = commitAndWait(frame, cb, syncMode, NO, tStart, env, timings);
+        return error != nil ? mmc_jstring(env, error) : NULL;
+    }
+}
 
-        float t[3] = {
-            (float)(tCommitted - tStart) / 1.0e6f,
-            (float)(tDone - tCommitted) / 1.0e6f,
-            frame.lastGpuMillis,
-        };
-        (*env)->SetFloatArrayRegion(env, timings, 0, 3, t);
-
-        if (syncMode != 1 && cb.status != MTLCommandBufferStatusCompleted) {
-            return mmc_jstring(env, [NSString stringWithFormat:@"command buffer failed: %@", cb.error.localizedDescription]);
+// Draws translucent terrain into target `index`'s translucent images. OpenGL must already have copied
+// its depth buffer (terrain + entities) into the target's glDepthIn image and flushed. The pass first
+// loads that depth into Metal's depth buffer, then draws the translucent sections (far to near) with
+// blending, depth test and depth writes like vanilla. Same parameters and timings as nativeFrameDrawTerrain.
+JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTranslucent)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
+                                                             jint syncMode, jfloatArray uniforms, jobject drawList,
+                                                             jint drawCount, jfloatArray timings) {
+    @autoreleasepool {
+        uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        const MMCDraw *draws = NULL;
+        NSString *problem = validateDraw(frame, index, env, drawList, drawCount, &draws);
+        if (problem != nil) {
+            return mmc_jstring(env, problem);
         }
-        return NULL;
+        MMCTarget *target = frame.targets[index];
+        float frameUniforms[28];
+        (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
+
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target.transColor;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[1].texture = target.transDepthOut;
+        pass.colorAttachments[1].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[1].clearColor = MTLClearColorMake(1.0, 0, 0, 0);  // "no translucent surface"
+        pass.colorAttachments[1].storeAction = MTLStoreActionStore;
+        pass.depthAttachment.texture = frame.depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = 1.0;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+
+        id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
+        cb.label = @"metalmc translucent";
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+
+        // 1) OpenGL's depth (terrain + entities) into the depth buffer.
+        [enc setRenderPipelineState:frame.depthLoadPipeline];
+        [enc setDepthStencilState:frame.depthAlwaysWrite];
+        [enc setCullMode:MTLCullModeNone];
+        [enc setFragmentTexture:target.glDepthIn atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+
+        // 2) Translucent terrain, tested against it.
+        setTerrainState(frame, target, enc, frameUniforms);
+        encodeDraws(frame, enc, draws, drawCount);
+        [enc endEncoding];
+
+        NSString *error = commitAndWait(frame, cb, syncMode, YES, tStart, env, timings);
+        return error != nil ? mmc_jstring(env, error) : NULL;
     }
 }

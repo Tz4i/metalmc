@@ -70,9 +70,10 @@ public final class StatsHud {
 				String.format("FPS %d | frame %.2f ms", mc.getFps(), frameMillis),
 				String.format("last %d frames: worst %.1f ms | p99 %.1f ms", historyCount, worst(), p99Millis),
 				metal
-						? String.format("Terrain: Metal | %d sections / %d draws | anim %d/s | sync: %s",
+						? String.format("Terrain: Metal | %d sections / %d + %d draws | anim %d/s | sync: %s",
 								MetalOverlay.lastSectionCount(), MetalOverlay.lastDrawCount(),
-								MetalOverlay.animatedRegionsPerSecond(), MetalOverlay.syncMode().label())
+								MetalOverlay.lastTranslucentDrawCount(), MetalOverlay.animatedRegionsPerSecond(),
+								MetalOverlay.syncMode().label())
 						: "Terrain: " + (MetalOverlay.hasFailed() ? "OpenGL (Metal FAILED, see log)" : MetalOverlay.mode().label()),
 				metal ? FrameTimings.shortLine() : "",
 		};

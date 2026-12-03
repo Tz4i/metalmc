@@ -13,6 +13,9 @@ public final class FrameTimings {
 	static float waitGpu;
 	static float composite;
 	static float gpu;
+	/** Whole translucent path on the CPU: GL depth copy + prepare + encode + wait + composite. */
+	static float translucent;
+	static float translucentGpu;
 
 	private FrameTimings() {
 	}
@@ -27,7 +30,7 @@ public final class FrameTimings {
 
 	/** CPU-side costs of the Metal terrain path, then the GPU's own execution time. */
 	public static String shortLine() {
-		return String.format("cpu ms: prep %.2f sync %.2f enc %.2f wait %.2f comp %.2f | gpu %.2f",
-				prep, sync, encode, waitGpu, composite, gpu);
+		return String.format("cpu ms: prep %.2f sync %.2f enc %.2f wait %.2f comp %.2f trans %.2f | gpu %.2f + %.2f",
+				prep, sync, encode, waitGpu, composite, translucent, gpu, translucentGpu);
 	}
 }

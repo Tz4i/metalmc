@@ -29,9 +29,15 @@ import org.lwjgl.opengl.GL11;
  */
 public final class MetalOverlay {
 	private static long frame;
-	/** Two sets of shared images (double buffering), alternated every frame. */
-	private static final int[] glColorTextures = new int[2];
-	private static final int[] glDepthTextures = new int[2];
+	/**
+	 * Two sets of shared images (double buffering), alternated every frame. Per target, in native order:
+	 * color, depth, glDepthIn, transColor, transDepth.
+	 */
+	private static final int[][] glTextures = new int[2][5];
+	private static final int COLOR = 0, DEPTH = 1, GL_DEPTH_IN = 2, TRANS_COLOR = 3, TRANS_DEPTH = 4;
+	private static GlDepthCopy depthCopy;
+	/** True between a successful Metal opaque draw and the translucent pass of the same frame. */
+	private static boolean opaqueDrawnThisFrame;
 	private static int targetIndex;
 	private static GlComposite composite;
 	private static int width;
@@ -39,6 +45,7 @@ public final class MetalOverlay {
 	private static boolean failed;
 	private static int lastDrawCount;
 	private static int lastSectionCount;
+	private static int lastTranslucentDrawCount;
 	// Animated-texture regions per second. Animations advance 20 times per second (client ticks), so most
 	// frames carry none; counting per second gives a stable number.
 	private static int animatedRegionsThisSecond;
@@ -162,8 +169,9 @@ public final class MetalOverlay {
 
 			// Sodium draws into whatever framebuffer is bound (the main target); so do we.
 			long t2 = System.nanoTime();
-			composite.draw(glColorTextures[targetIndex], glDepthTextures[targetIndex], 1.0f);
+			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f);
 			FrameTimings.composite = FrameTimings.smooth(FrameTimings.composite, FrameTimings.millisSince(t2));
+			opaqueDrawnThisFrame = true;
 			return true;
 		} catch (Throwable t) {
 			failed = true;
@@ -171,6 +179,51 @@ public final class MetalOverlay {
 			MetalMC.LOGGER.error("Metal terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
 			return false;
 		}
+	}
+
+	/**
+	 * Called when Sodium is about to draw the TRANSLUCENT pass, with {@link TerrainCamera} captured again.
+	 * Only if Metal drew the opaque terrain this frame. OpenGL has drawn entities by now: its depth is copied
+	 * for Metal, Metal draws the translucent sections far to near, and the blended layer and its depth are
+	 * composited into the bound framebuffer.
+	 *
+	 * @return true if Metal drew the translucent terrain (Sodium must skip its translucent draw)
+	 */
+	public static boolean drawTranslucentTerrain() {
+		boolean opaqueDrawn = opaqueDrawnThisFrame;
+		opaqueDrawnThisFrame = false;
+		// Fabulous graphics draws translucent terrain into a separate framebuffer: leave that to Sodium.
+		if (!opaqueDrawn || failed || mode != Mode.METAL || Minecraft.useShaderTransparency()) {
+			return false;
+		}
+		RenderSystem.assertOnRenderThread();
+		try {
+			long t0 = System.nanoTime();
+			RenderTarget target = Minecraft.getInstance().getMainRenderTarget();
+			depthCopy.copy(targetIndex, target.getDepthTextureId(), width, height);
+
+			MetalTerrain.prepareTranslucent();
+			String error = MetalNative.nativeFrameDrawTranslucent(frame, targetIndex, syncMode.nativeValue,
+					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(), NATIVE_TIMINGS);
+			if (error != null) {
+				throw new IllegalStateException(error);
+			}
+			lastTranslucentDrawCount = MetalTerrain.drawCount();
+			composite.draw(glTextures[targetIndex][TRANS_COLOR], glTextures[targetIndex][TRANS_DEPTH], 1.0f);
+			FrameTimings.translucent = FrameTimings.smooth(FrameTimings.translucent, FrameTimings.millisSince(t0));
+			FrameTimings.translucentGpu = FrameTimings.smooth(FrameTimings.translucentGpu, NATIVE_TIMINGS[2]);
+			return true;
+		} catch (Throwable t) {
+			failed = true;
+			lastDrawCount = 0;
+			MetalMC.LOGGER.error("Metal translucent terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
+			return false;
+		}
+	}
+
+	/** Translucent draw calls Metal issued in the last frame, for the HUD. */
+	public static int lastTranslucentDrawCount() {
+		return lastTranslucentDrawCount;
 	}
 
 	/** Draw calls Metal issued in the last frame, for the F3 screen. */
@@ -205,22 +258,24 @@ public final class MetalOverlay {
 	private static void ensureResources(int w, int h) throws IOException {
 		if (frame == 0) {
 			frame = MetalNative.nativeFrameCreate(MetalMC.device(), readResource("/metalmc/shaders/terrain.metal"));
-			for (int i = 0; i < 2; i++) {
-				glColorTextures[i] = GL11.glGenTextures();
-				glDepthTextures[i] = GL11.glGenTextures();
+			for (int[] textures : glTextures) {
+				for (int i = 0; i < textures.length; i++) {
+					textures[i] = GL11.glGenTextures();
+				}
 			}
-			composite = new GlComposite(
-					readResource("/metalmc/shaders/composite.vsh"),
-					readResource("/metalmc/shaders/composite.fsh"));
+			String fullscreenVertex = readResource("/metalmc/shaders/composite.vsh");
+			composite = new GlComposite(fullscreenVertex, readResource("/metalmc/shaders/composite.fsh"));
+			depthCopy = new GlDepthCopy(fullscreenVertex, readResource("/metalmc/shaders/depth_copy.fsh"));
 			MetalMC.LOGGER.info("Metal terrain renderer created (terrain shader compiled, GL composite ready)");
 		}
 		if (w != width || h != height) {
 			MetalNative.nativeFrameResize(frame, w, h);
 			for (int i = 0; i < 2; i++) {
-				int err = MetalNative.nativeFrameAttachGL(frame, i, glColorTextures[i], glDepthTextures[i]);
+				int err = MetalNative.nativeFrameAttachGL(frame, i, glTextures[i]);
 				if (err != 0) {
 					throw new IllegalStateException("CGLTexImageIOSurface2D failed with error " + err + " (target " + i + ")");
 				}
+				depthCopy.attach(i, glTextures[i][GL_DEPTH_IN]);
 			}
 			width = w;
 			height = h;

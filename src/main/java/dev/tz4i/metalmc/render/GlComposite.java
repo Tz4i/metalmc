@@ -23,19 +23,7 @@ final class GlComposite {
 	private final int opacityUniform;
 
 	GlComposite(String vertexSource, String fragmentSource) {
-		int vs = compile(GL20.GL_VERTEX_SHADER, vertexSource);
-		int fs = compile(GL20.GL_FRAGMENT_SHADER, fragmentSource);
-		program = GL20.glCreateProgram();
-		GL20.glAttachShader(program, vs);
-		GL20.glAttachShader(program, fs);
-		GL20.glLinkProgram(program);
-		GL20.glDeleteShader(vs);
-		GL20.glDeleteShader(fs);
-		if (GL20.glGetProgrami(program, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
-			String log = GL20.glGetProgramInfoLog(program);
-			GL20.glDeleteProgram(program);
-			throw new IllegalStateException("Composite shader link failed: " + log);
-		}
+		program = link(vertexSource, fragmentSource, "Composite");
 
 		int previousProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		GL20.glUseProgram(program);
@@ -48,14 +36,32 @@ final class GlComposite {
 		vao = GL30.glGenVertexArrays();
 	}
 
-	private static int compile(int type, String source) {
+	/** Compiles and links a vertex + fragment shader pair; throws with the driver's log on failure. */
+	static int link(String vertexSource, String fragmentSource, String name) {
+		int vs = compile(GL20.GL_VERTEX_SHADER, vertexSource, name);
+		int fs = compile(GL20.GL_FRAGMENT_SHADER, fragmentSource, name);
+		int program = GL20.glCreateProgram();
+		GL20.glAttachShader(program, vs);
+		GL20.glAttachShader(program, fs);
+		GL20.glLinkProgram(program);
+		GL20.glDeleteShader(vs);
+		GL20.glDeleteShader(fs);
+		if (GL20.glGetProgrami(program, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
+			String log = GL20.glGetProgramInfoLog(program);
+			GL20.glDeleteProgram(program);
+			throw new IllegalStateException(name + " shader link failed: " + log);
+		}
+		return program;
+	}
+
+	private static int compile(int type, String source, String name) {
 		int shader = GL20.glCreateShader(type);
 		GL20.glShaderSource(shader, source);
 		GL20.glCompileShader(shader);
 		if (GL20.glGetShaderi(shader, GL20.GL_COMPILE_STATUS) == GL11.GL_FALSE) {
 			String log = GL20.glGetShaderInfoLog(shader);
 			GL20.glDeleteShader(shader);
-			throw new IllegalStateException("Composite shader compile failed: " + log);
+			throw new IllegalStateException(name + " shader compile failed: " + log);
 		}
 		return shader;
 	}

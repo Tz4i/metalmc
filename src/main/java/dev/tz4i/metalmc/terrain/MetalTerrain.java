@@ -38,8 +38,9 @@ public final class MetalTerrain {
 			0, 0, 0.5f, 0,
 			0, 0, 0.5f, 1);
 
-	/** Passes drawn so far: solid and cutout. Translucent comes later. */
+	/** Opaque passes, drawn together: solid and cutout. Translucent (2) is drawn later in the frame. */
 	private static final int[] PASSES = { 0, 1 };
+	private static final int TRANSLUCENT_PASS = 2;
 
 	private static final Matrix4f VIEW_PROJECTION = new Matrix4f();
 	/** FrameUniforms in terrain.metal (28 floats; see the offsets listed there). */
@@ -51,6 +52,7 @@ public final class MetalTerrain {
 	private static long[] visibleKeys = new long[1024];
 	private static int[] visibleFacingMasks = new int[1024];
 	private static float[] visibleOffsets = new float[1024 * 3];
+	private static int visibleCount;
 	/** Blocks of slack for faces of block models that stick out of their block. */
 	private static final float FACING_MARGIN = 2.0f;
 
@@ -62,26 +64,7 @@ public final class MetalTerrain {
 	 * Call after the block atlas is synced.
 	 */
 	public static void prepare(SortedRenderLists visible) {
-		VIEW_PROJECTION.set(GL_TO_METAL_DEPTH)
-				.mul(TerrainCamera.projection())
-				.mul(TerrainCamera.modelView())
-				.get(UNIFORMS, 0);
-		// Same inward texcoord bias Sodium uses (one quantization step minus a sub-texel), so
-		// Metal samples exactly the texels the OpenGL terrain does without bleeding into neighbours.
-		double subTexel = 1 << RenderDevice.INSTANCE.getSubTexelPrecisionBits();
-		double quantStep = 1.0 / 32768.0;
-		UNIFORMS[16] = (float) (quantStep - (1.0 / TerrainTextures.atlasWidth()) / subTexel);
-		UNIFORMS[17] = (float) (quantStep - (1.0 / TerrainTextures.atlasHeight()) / subTexel);
-		// Terrain fog exactly as Minecraft set it up for this frame (same source Sodium uses).
-		UNIFORMS[18] = RenderSystem.getShaderFogStart();
-		UNIFORMS[19] = RenderSystem.getShaderFogEnd();
-		float[] fogColor = RenderSystem.getShaderFogColor();
-		System.arraycopy(fogColor, 0, UNIFORMS, 20, 4);
-		UNIFORMS[24] = Float.intBitsToFloat(RenderSystem.getShaderFogShape().getIndex());  // uint in the shader
-		UNIFORMS[25] = 0;
-		UNIFORMS[26] = 0;
-		UNIFORMS[27] = 0;
-
+		computeUniforms();
 		double cx = TerrainCamera.x();
 		double cy = TerrainCamera.y();
 		double cz = TerrainCamera.z();
@@ -92,7 +75,7 @@ public final class MetalTerrain {
 
 		// 1) Collect Sodium's visible sections for this frame (after its frustum and occlusion culling),
 		//    near to far, with their camera-relative offset and visible face directions.
-		int visibleCount = 0;
+		visibleCount = 0;
 		Iterator<ChunkRenderList> lists = visible.iterator(false);
 		while (lists.hasNext()) {
 			ChunkRenderList list = lists.next();
@@ -132,6 +115,46 @@ public final class MetalTerrain {
 			}
 		}
 		sectionCount = visibleCount;
+	}
+
+	/**
+	 * Fills the uniforms and draw list for the translucent pass of the same frame: the sections collected
+	 * by {@link #prepare} in reverse order (far to near, as Sodium draws translucent terrain), pass 2 only.
+	 */
+	public static void prepareTranslucent() {
+		computeUniforms();
+		drawCount = 0;
+		drawList.clear();
+		for (int i = visibleCount - 1; i >= 0; i--) {
+			MetalChunkStore.SectionMesh mesh = MetalChunkStore.meshes(TRANSLUCENT_PASS).get(visibleKeys[i]);
+			if (mesh != null) {
+				addDraws(mesh, TRANSLUCENT_PASS, visibleFacingMasks[i],
+						visibleOffsets[i * 3], visibleOffsets[i * 3 + 1], visibleOffsets[i * 3 + 2]);
+			}
+		}
+	}
+
+	/** View-projection, texcoord shrink and fog for this frame (FrameUniforms in terrain.metal). */
+	private static void computeUniforms() {
+		VIEW_PROJECTION.set(GL_TO_METAL_DEPTH)
+				.mul(TerrainCamera.projection())
+				.mul(TerrainCamera.modelView())
+				.get(UNIFORMS, 0);
+		// Same inward texcoord bias Sodium uses (one quantization step minus a sub-texel), so
+		// Metal samples exactly the texels the OpenGL terrain does without bleeding into neighbours.
+		double subTexel = 1 << RenderDevice.INSTANCE.getSubTexelPrecisionBits();
+		double quantStep = 1.0 / 32768.0;
+		UNIFORMS[16] = (float) (quantStep - (1.0 / TerrainTextures.atlasWidth()) / subTexel);
+		UNIFORMS[17] = (float) (quantStep - (1.0 / TerrainTextures.atlasHeight()) / subTexel);
+		// Terrain fog exactly as Minecraft set it up for this frame (same source Sodium uses).
+		UNIFORMS[18] = RenderSystem.getShaderFogStart();
+		UNIFORMS[19] = RenderSystem.getShaderFogEnd();
+		float[] fogColor = RenderSystem.getShaderFogColor();
+		System.arraycopy(fogColor, 0, UNIFORMS, 20, 4);
+		UNIFORMS[24] = Float.intBitsToFloat(RenderSystem.getShaderFogShape().getIndex());  // uint in the shader
+		UNIFORMS[25] = 0;
+		UNIFORMS[26] = 0;
+		UNIFORMS[27] = 0;
 	}
 
 	private static void ensureVisibleCapacity(int count) {
