@@ -23,11 +23,17 @@ struct TerrainVertexIn {
     uchar4  lightData [[attribute(3)]];
 };
 
-// Must match the 20 floats written by MetalTerrain.prepare().
+// Must match the 28 floats written by MetalTerrain.prepare() (offsets in floats on the right).
 struct FrameUniforms {
-    float4x4 viewProjection;  // Metal clip space (depth 0..1), camera-relative world space in
-    float2 texCoordShrink;    // per-axis inward bias applied with the texcoord's sign bit
-    float2 padding;
+    float4x4 viewProjection;  //  0: Metal clip space (depth 0..1), camera-relative world space in
+    float2 texCoordShrink;    // 16: per-axis inward bias applied with the texcoord's sign bit
+    float fogStart;           // 18: Minecraft's terrain fog, as set up by FogRenderer for this frame
+    float fogEnd;             // 19
+    float4 fogColor;          // 20: rgb = fog color, a = how strongly fog applies
+    uint fogShape;            // 24: 0 = sphere, 1 = cylinder (FogShape.getIndex())
+    uint padding0;            // 25
+    uint padding1;            // 26
+    uint padding2;            // 27
 };
 
 struct TerrainVertexOut {
@@ -36,6 +42,7 @@ struct TerrainVertexOut {
     float2 texCoord;
     float mipBias;
     float alphaCutoff;
+    float fogDistance;
 };
 
 constant float kPositionScale = 32.0 / 1048576.0;  // 20-bit fixed point spanning 32 blocks
@@ -52,6 +59,23 @@ static float3 decodePosition(uint2 packed) {
     uint3 low  = (uint3(packed.y) >> uint3(0, 10, 20)) & 0x3FFu;
     uint3 fixedPoint = (high << 10) | low;
     return float3(fixedPoint) * kPositionScale + kPositionOffset;
+}
+
+// Distance used for fog: straight-line (sphere), or the larger of horizontal and vertical (cylinder).
+static float fogDistance(uint shape, float3 cameraRelative) {
+    if (shape == 1u) {
+        return max(length(cameraRelative.xz), abs(cameraRelative.y));
+    }
+    return length(cameraRelative);
+}
+
+// Minecraft's linear fog: none before fogStart, full at fogEnd, smoothstep in between, weighted by fog alpha.
+static float3 applyFog(float3 color, float distance, constant FrameUniforms &frame) {
+    if (distance <= frame.fogStart) {
+        return color;
+    }
+    float factor = distance < frame.fogEnd ? smoothstep(frame.fogStart, frame.fogEnd, distance) : 1.0;
+    return mix(color, frame.fogColor.rgb, factor * frame.fogColor.a);
 }
 
 static float2 decodeTexCoord(ushort2 packed, float2 shrink) {
@@ -77,6 +101,7 @@ vertex TerrainVertexOut terrain_vertex(TerrainVertexIn in [[stage_in]],
     out.texCoord = decodeTexCoord(in.texcoord, frame.texCoordShrink);
     out.mipBias = (material & 1u) != 0u ? 0.0 : -4.0;
     out.alphaCutoff = kAlphaCutoffs[(material >> 1) & 3u];
+    out.fogDistance = fogDistance(frame.fogShape, cameraRelative);
     return out;
 }
 
@@ -88,6 +113,7 @@ struct TerrainFragmentOut {
 };
 
 fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
+                                             constant FrameUniforms &frame [[buffer(1)]],
                                              texture2d<float> blockAtlas [[texture(0)]]) {
     // Minecraft's block atlas: nearest texels, linear blend between mip levels.
     constexpr sampler atlasSampler(mag_filter::nearest, min_filter::nearest, mip_filter::linear,
@@ -98,7 +124,8 @@ fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
         discard_fragment();
     }
     TerrainFragmentOut out;
-    out.color = float4(texel.rgb * in.color.rgb * in.color.a, 1.0);
+    float3 shaded = texel.rgb * in.color.rgb * in.color.a;
+    out.color = float4(applyFog(shaded, in.fogDistance, frame), 1.0);
     out.depth = in.position.z;
     return out;
 }

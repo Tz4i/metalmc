@@ -5,6 +5,8 @@ import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Iterator;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+
 import dev.tz4i.metalmc.render.TerrainTextures;
 
 import me.jellysquid.mods.sodium.client.gl.device.RenderDevice;
@@ -40,8 +42,8 @@ public final class MetalTerrain {
 	private static final int[] PASSES = { 0, 1 };
 
 	private static final Matrix4f VIEW_PROJECTION = new Matrix4f();
-	/** FrameUniforms in terrain.metal: 16 floats view-projection, texCoordShrink x/y, 2 padding. */
-	private static final float[] UNIFORMS = new float[20];
+	/** FrameUniforms in terrain.metal (28 floats; see the offsets listed there). */
+	private static final float[] UNIFORMS = new float[28];
 	private static ByteBuffer drawList = ByteBuffer.allocateDirect(DRAW_STRIDE * 4096).order(ByteOrder.nativeOrder());
 	private static int drawCount;
 	private static int sectionCount;
@@ -70,8 +72,15 @@ public final class MetalTerrain {
 		double quantStep = 1.0 / 32768.0;
 		UNIFORMS[16] = (float) (quantStep - (1.0 / TerrainTextures.atlasWidth()) / subTexel);
 		UNIFORMS[17] = (float) (quantStep - (1.0 / TerrainTextures.atlasHeight()) / subTexel);
-		UNIFORMS[18] = 0;
-		UNIFORMS[19] = 0;
+		// Terrain fog exactly as Minecraft set it up for this frame (same source Sodium uses).
+		UNIFORMS[18] = RenderSystem.getShaderFogStart();
+		UNIFORMS[19] = RenderSystem.getShaderFogEnd();
+		float[] fogColor = RenderSystem.getShaderFogColor();
+		System.arraycopy(fogColor, 0, UNIFORMS, 20, 4);
+		UNIFORMS[24] = Float.intBitsToFloat(RenderSystem.getShaderFogShape().getIndex());  // uint in the shader
+		UNIFORMS[25] = 0;
+		UNIFORMS[26] = 0;
+		UNIFORMS[27] = 0;
 
 		double cx = TerrainCamera.x();
 		double cy = TerrainCamera.y();

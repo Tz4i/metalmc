@@ -162,5 +162,15 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   Ideas for milestone 7: one big vertex arena + far fewer draws (indirect / multi-draw), render to
   private compressed textures and copy to the IOSurfaces only if that is cheaper overall.
 
+## Milestone 6 (in progress)
+- 6.1 fog done (2026-12-02): `FrameUniforms` is now 28 floats: + fogStart/End (RenderSystem.getShaderFogStart/End),
+  fogColor (getShaderFogColor, alpha = weight), fogShape (getShaderFogShape().getIndex(), uint).
+  Vertex shader: fog distance (sphere = length, cylinder = max(length(xz), |y|)); fragment: smoothstep
+  blend from start to end, same formula as vanilla/Sodium. Values are read when the SOLID pass is drawn,
+  where Minecraft has already set up terrain fog. Verified: overworld distance fog, Nether fog.
+  GPU cost not measurable (gpu ~1.79 ms before and after).
+- Found: animated textures are frozen in Metal (lava, magma, fire, sea lantern, prismarine...): the
+  atlas only reaches Metal on resource reload. Next step (6.2).
+
 ## Next step
-- Milestone 6: fog, translucent terrain (water/glass) in Metal, animated textures.
+- 6.2: animated textures in Metal; 6.3: translucent terrain (water/glass/ice) in Metal.

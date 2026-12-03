@@ -379,8 +379,8 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadLightmap)(JNIEnv *env, jclass cls
 }
 
 // Draws the given chunk meshes into target `index` and waits according to `syncMode` (see top of file).
-//   uniforms: 20 floats = FrameUniforms in terrain.metal (view-projection column-major with
-//             Metal's 0..1 depth range, then texCoordShrink.xy and 2 floats of padding)
+//   uniforms: 28 floats = FrameUniforms in terrain.metal (view-projection column-major with
+//             Metal's 0..1 depth range, texCoordShrink, fog parameters; see the shader)
 //   drawList: direct ByteBuffer of drawCount MMCDraw entries
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
 // Returns null on success or an error message.
@@ -405,8 +405,8 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
             return mmc_jstring(env, @"block atlas not uploaded");
         }
 
-        float frameUniforms[20];
-        (*env)->GetFloatArrayRegion(env, uniforms, 0, 20, frameUniforms);
+        float frameUniforms[28];
+        (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
 
         const MMCDraw *draws = (*env)->GetDirectBufferAddress(env, drawList);
         jlong capacity = (*env)->GetDirectBufferCapacity(env, drawList);
@@ -448,6 +448,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         [enc setFrontFacingWinding:MTLWindingCounterClockwise];
         [enc setCullMode:MTLCullModeBack];
         [enc setVertexBytes:frameUniforms length:sizeof(frameUniforms) atIndex:1];
+        [enc setFragmentBytes:frameUniforms length:sizeof(frameUniforms) atIndex:1];
         [enc setVertexTexture:target.lightmap atIndex:0];
         [enc setFragmentTexture:frame.blockAtlas atIndex:0];
 

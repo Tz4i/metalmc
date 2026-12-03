@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 10;
+	public static final int ABI_VERSION = 11;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -85,7 +85,7 @@ public final class MetalNative {
 	 * Draws chunk meshes into target {@code index} (0 or 1, alternating per frame) and waits for the GPU
 	 * according to {@code syncMode}: 0 = until completed, 1 = until scheduled. Returns null or an error message.
 	 *
-	 * @param uniforms 20 floats: view-projection (column-major, Metal depth 0..1), texCoordShrink x/y, 2 padding
+	 * @param uniforms 28 floats = FrameUniforms in terrain.metal (view-projection, texCoordShrink, fog)
 	 * @param drawList direct, native-order buffer of {@code drawCount} 32-byte entries (see MetalTerrain)
 	 * @param timings  out: 3 floats in ms: CPU encode+commit, CPU wait, GPU execution time (latest known)
 	 */
