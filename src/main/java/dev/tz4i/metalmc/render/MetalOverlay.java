@@ -117,7 +117,28 @@ public final class MetalOverlay {
 			// Animated textures were not mirrored while OpenGL drew the terrain: re-copy the atlas.
 			TerrainTextures.markAtlasDirty();
 		}
+		// OpenGL needs its chunk meshes back (Metal mode skips uploading them), or can free them now.
+		requestOpenGlMeshes();
 		return mode;
+	}
+
+	private static boolean chunkReloadRequested;
+
+	/**
+	 * Schedules a full chunk reload (like F3+A) on the next client tick, so Sodium rebuilds and re-uploads
+	 * every mesh. Needed whenever OpenGL has to draw the terrain again: Metal mode skips the OpenGL uploads.
+	 */
+	public static void requestOpenGlMeshes() {
+		chunkReloadRequested = true;
+	}
+
+	/** Called every client tick; performs a requested chunk reload outside of rendering. */
+	public static void tick(Minecraft client) {
+		if (chunkReloadRequested && client.level != null && client.levelRenderer != null) {
+			chunkReloadRequested = false;
+			MetalMC.LOGGER.info("Reloading all chunks so {} has the chunk meshes it needs", isDrawingTerrain() ? "Metal" : "OpenGL");
+			client.levelRenderer.allChanged();
+		}
 	}
 
 	/** Native frame pointer, or 0 before the first Metal frame. */
@@ -182,6 +203,7 @@ public final class MetalOverlay {
 			failed = true;
 			lastDrawCount = 0;
 			MetalMC.LOGGER.error("Metal terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
+			requestOpenGlMeshes();
 			return false;
 		}
 	}
@@ -239,6 +261,7 @@ public final class MetalOverlay {
 			failed = true;
 			lastDrawCount = 0;
 			MetalMC.LOGGER.error("Metal translucent terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
+			requestOpenGlMeshes();
 			return false;
 		}
 	}

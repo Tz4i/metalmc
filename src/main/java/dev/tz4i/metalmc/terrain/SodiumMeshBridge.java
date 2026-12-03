@@ -2,6 +2,8 @@ package dev.tz4i.metalmc.terrain;
 
 import java.util.Collection;
 
+import dev.tz4i.metalmc.render.MetalOverlay;
+
 import me.jellysquid.mods.sodium.client.gl.util.VertexRange;
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSection;
 import me.jellysquid.mods.sodium.client.render.chunk.compile.ChunkBuildOutput;
@@ -20,10 +22,15 @@ public final class SodiumMeshBridge {
 	private SodiumMeshBridge() {
 	}
 
-	/** Same semantics as Sodium's upload: for each pass, drop the old mesh, then store the new one if any. */
-	public static void onMeshesUploaded(Collection<ChunkBuildOutput> results) {
+	/**
+	 * Same semantics as Sodium's upload: for each pass, drop the old mesh, then store the new one if any.
+	 *
+	 * @return true if Sodium should skip its own OpenGL upload: Metal draws the terrain, so a second copy
+	 *     of every mesh in OpenGL memory would be pure overhead (switching to OpenGL reloads all chunks).
+	 */
+	public static boolean onMeshesUploaded(Collection<ChunkBuildOutput> results) {
 		if (!MetalChunkStore.isEnabled()) {
-			return;
+			return false;
 		}
 		try {
 			TerrainRenderPass[] passes = DefaultTerrainRenderPasses.ALL;
@@ -41,7 +48,10 @@ public final class SodiumMeshBridge {
 			}
 		} catch (Throwable t) {
 			MetalChunkStore.fail("copying chunk meshes", t);
+			MetalOverlay.requestOpenGlMeshes();
+			return false;
 		}
+		return MetalChunkStore.isEnabled() && MetalOverlay.isDrawingTerrain();
 	}
 
 	public static void onSectionRemoved(RenderSection section) {

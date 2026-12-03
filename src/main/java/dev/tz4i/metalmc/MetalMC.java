@@ -81,6 +81,7 @@ public class MetalMC implements ClientModInitializer {
 					"key.metalmc.cycle_debug", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_L, "key.categories.metalmc"));
 
 			ClientTickEvents.END_CLIENT_TICK.register(client -> {
+				MetalOverlay.tick(client);
 				while (toggleKey.consumeClick()) {
 					MetalOverlay.Mode mode = MetalOverlay.cycleMode();
 					client.gui.setOverlayMessage(Component.literal("MetalMC terrain: " + mode.label()), false);

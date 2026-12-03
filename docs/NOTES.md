@@ -228,9 +228,20 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     No square artifacts. Remaining gap (~1.3 ms) is mostly structural: opaque color+depth IOSurface
     writes (~0.55 ms at 1440p) and GPU bubbles from two mid-frame GL<->Metal hand-offs.
 
+- 7.2 done (2026-12-02): no more duplicate OpenGL chunk meshes in Metal mode.
+  - `RenderRegionManagerMixin.uploadMeshes` HEAD is cancellable: after copying to Metal,
+    `SodiumMeshBridge.onMeshesUploaded` returns true while Metal draws the terrain and Sodium's GL upload
+    is skipped. Sodium's render lists come from section flags (setInfo after the upload), not from the
+    GL data, so culling still works; Sodium's GL draws are cancelled in Metal mode anyway.
+  - OpenGL needs its meshes back whenever it draws: O switch and any Metal failure call
+    `MetalOverlay.requestOpenGlMeshes()`, which runs `levelRenderer.allChanged()` (= F3+A) on the next
+    client tick (never during rendering).
+  - Verified: F3 "Geometry Pool: 0/0 MiB" in Metal mode (MetalMC 171 MiB, 5077 meshes): ~170 MB of GPU
+    memory saved at RD 12. O -> OpenGL reloads and the whole world comes back; O -> Metal reloads again.
+    Flying into new chunks in Metal mode: worst 23.1 ms, p99 10.0 ms.
+
 ## Next step
 - Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
   ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)
-- 7.2: stop Sodium's GL chunk uploads (memory, chunk-load hitches); O switch triggers a chunk reload.
 - 7.4: test the built jar in a real launcher (production remap, LWJGL 3.3.1, Java 17).
 - Bigger FPS gains need fewer mid-frame hand-offs: "whole world in Metal" (milestone 8+, not decided).
