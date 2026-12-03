@@ -240,8 +240,18 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     memory saved at RD 12. O -> OpenGL reloads and the whole world comes back; O -> Metal reloads again.
     Flying into new chunks in Metal mode: worst 23.1 ms, p99 10.0 ms.
 
+- 7.4 done (2026-12-02): release jar works in a real launcher (Modrinth App, instance "Fabric 1.20.1":
+  Fabric Loader 0.20.1, LWJGL 3.3.1 (no Sodium LWJGL workaround needed), Sodium mc1.20.1-0.5.13-fabric,
+  Fabric API 0.92.12+1.20.1). Before installing, checked the jar: all Minecraft mixin targets remapped
+  to intermediary (class_340.method_1835, field_4988, ...), no named net/minecraft refs left, Java 17
+  class files, dylib + shaders inside. In game: Metal terrain renders (~230 FPS at a beach view), log has
+  no MetalMC warnings/errors (only vanilla ones: hw.cpufrequency, goat horn sounds, Sampler2).
+  Production log format has no logger names: grep for "MetalMC"/"Metal " text, not "(metalmc)".
+  Log: ~/Library/Application Support/ModrinthApp/profiles/Fabric 1.20.1/logs/latest.log
+- Cosmetic TODO: mod icon is still the template's "Mod ID" placeholder (assets/metalmc/icon.png).
+- Lesson: never run `./gradlew clean` while the dev client runs (it deletes the build dir it uses).
+
 ## Next step
 - Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
   ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)
-- 7.4: test the built jar in a real launcher (production remap, LWJGL 3.3.1, Java 17).
 - Bigger FPS gains need fewer mid-frame hand-offs: "whole world in Metal" (milestone 8+, not decided).
