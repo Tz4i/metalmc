@@ -3,10 +3,12 @@ package dev.tz4i.metalmc;
 import com.mojang.blaze3d.platform.InputConstants;
 
 import dev.tz4i.metalmc.render.MetalOverlay;
+import dev.tz4i.metalmc.render.StatsHud;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.loader.api.FabricLoader;
 
 import net.minecraft.client.KeyMapping;
@@ -64,10 +66,26 @@ public class MetalMC implements ClientModInitializer {
 			// Key: switch the opaque terrain between Metal and Sodium's OpenGL renderer at runtime.
 			KeyMapping toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.cycle_view", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_O, "key.categories.metalmc"));
+			// Key: show/hide the stats HUD (FPS + Metal timings), usable without the costly F3 screen.
+			KeyMapping hudKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.toggle_stats", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "key.categories.metalmc"));
+			HudRenderCallback.EVENT.register((graphics, tickDelta) -> StatsHud.render(graphics));
+
+			// Key: switch how long the CPU waits for Metal each frame (completed / scheduled), for testing.
+			KeyMapping syncKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.toggle_sync", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, "key.categories.metalmc"));
+
 			ClientTickEvents.END_CLIENT_TICK.register(client -> {
 				while (toggleKey.consumeClick()) {
 					MetalOverlay.Mode mode = MetalOverlay.cycleMode();
 					client.gui.setOverlayMessage(Component.literal("MetalMC terrain: " + mode.label()), false);
+				}
+				while (hudKey.consumeClick()) {
+					StatsHud.toggle();
+				}
+				while (syncKey.consumeClick()) {
+					MetalOverlay.SyncMode sync = MetalOverlay.toggleSyncMode();
+					client.gui.setOverlayMessage(Component.literal("MetalMC sync: wait until " + sync.label()), false);
 				}
 			});
 		} catch (Throwable t) {

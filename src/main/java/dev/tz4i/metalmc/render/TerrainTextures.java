@@ -46,13 +46,13 @@ public final class TerrainTextures {
 		return atlasHeight;
 	}
 
-	/** Uploads whatever changed since the last frame. */
-	static void sync(long frame) {
+	/** Uploads whatever changed since the last frame; the lightmap goes into target {@code index}. */
+	static void sync(long frame, int index) {
 		if (atlasDirty) {
 			copyAtlas(frame);
 			atlasDirty = false;
 		}
-		copyLightmap(frame);
+		copyLightmap(frame, index);
 	}
 
 	private static void copyAtlas(long frame) {
@@ -87,7 +87,7 @@ public final class TerrainTextures {
 		MetalMC.LOGGER.info("Copied block atlas to Metal: {}x{}, {} mip levels", width, height, levels);
 	}
 
-	private static void copyLightmap(long frame) {
+	private static void copyLightmap(long frame, int index) {
 		NativeImage image = ((LightTextureAccessor) Minecraft.getInstance().gameRenderer.lightTexture()).metalmc$getLightPixels();
 		// getPixelRGBA returns the pixel as stored; in native (little-endian) order that is bytes R, G, B, A.
 		IntBuffer ints = LIGHTMAP.asIntBuffer();
@@ -96,6 +96,6 @@ public final class TerrainTextures {
 				ints.put(y * 16 + x, image.getPixelRGBA(x, y));
 			}
 		}
-		MetalNative.nativeFrameUploadLightmap(frame, LIGHTMAP);
+		MetalNative.nativeFrameUploadLightmap(frame, index, LIGHTMAP);
 	}
 }

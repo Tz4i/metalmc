@@ -1,4 +1,6 @@
 {
 	"key.categories.metalmc": "MetalMC",
-	"key.metalmc.cycle_view": "Switch terrain: Metal / OpenGL"
+	"key.metalmc.cycle_view": "Switch terrain: Metal / OpenGL",
+	"key.metalmc.toggle_stats": "Show/hide stats HUD",
+	"key.metalmc.toggle_sync": "Switch Metal sync: completed / scheduled (debug)"
 }

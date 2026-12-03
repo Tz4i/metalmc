@@ -110,7 +110,8 @@
   Plan: after milestone 5, draw from Sodium's visible render lists (+ facing ranges) before going on.
 
 ## How to measure FPS (from 2026-12-02 on)
-- F3 open (the only way to see FPS), fullscreen-sized window, render distance 12, VSync off, max framerate unlimited.
+- Use the MetalMC stats HUD (top-left, K), with F3 CLOSED (F3 costs a lot of FPS). Compare Metal vs
+  OpenGL at the same spot by pressing O. Fullscreen-sized window, RD 12, VSync off, max framerate unlimited.
 - Same world, stand at about XYZ -12 / 76 / -21 facing east (the tree spot from the screenshots).
 - Wait ~10 s after joining so chunk building finishes, then read the number.
 - Baseline (Metal off) under this method: not measured yet.
@@ -132,7 +133,31 @@
   newLibraryWithSource and compile+link the GLSL composite in a standalone CGL 3.2 core context
   before launching the game. Catches shader errors without a game restart.
 
+## Performance step (2026-12-02): Metal terrain from ~48% to ~80-90% of OpenGL FPS
+Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
+1. Draw only Sodium's visible sections: iterate `RenderSectionManager.getRenderLists()` (post frustum +
+   occlusion culling, near to far) instead of every stored mesh, and skip face directions the camera
+   can't see (per-facing vertex ranges, 2-block margin; UNASSIGNED always drawn). Contiguous visible
+   facing ranges are merged into one draw. ~2900 meshes -> ~450 sections / ~1300-1500 draws.
+   Metal ~126 -> ~163 FPS. No holes seen.
+2. Stats HUD (top-left, K toggles, hidden with F3/F1): FPS, frame ms, sections/draws, sync mode,
+   cpu ms (prep/sync/enc/wait/comp) and gpu ms. F3 itself costs a lot of FPS; don't measure with it.
+   First measurement: prep 0.04, sync 0.00, enc 0.21, comp 0.01, wait 2.40, gpu 1.88 ms ->
+   CPU-side work is negligible; the cost is the GPU time plus waiting for it.
+3. Solid and cutout as separate pipeline variants (function constant `kAlphaTest`): the solid pass has
+   no `discard`, so Apple's hidden surface removal works. Draws sorted: all solid, then all cutout
+   (`MMCDraw.pass`). gpu ~1.88 -> ~1.57 ms (different views, roughly). Leaves still cut out.
+4. Double-buffered shared images (two `MMCTarget`s: color + depth IOSurfaces + lightmap, alternating
+   per frame) and `waitUntilScheduled` instead of `waitUntilCompleted` (key J toggles; SCHEDULED is
+   the default). GPU time/errors now come from a completion handler. Same spot:
+   completed 268 FPS / 3.88 ms (wait 2.22), scheduled 308 FPS / 3.27 ms (wait 0.15), gpu ~1.75 ms.
+   Tested: no flicker, no trailing behind hand/mobs when spinning. Caveat: correctness relies on the
+   driver ordering IOSurface accesses between Metal and GL (not documented as guaranteed) and on the
+   GPU being < 2 frames behind (lightmap/target reuse). If artifacts appear: press J (completed).
+- OpenGL (Sodium) at similar views: ~345-400 FPS. Remaining gap is GPU-side (~1.8 ms of Metal GPU time):
+  likely per-draw overhead of ~1500 small draws and uncompressed IOSurface render targets.
+  Ideas for milestone 7: one big vertex arena + far fewer draws (indirect / multi-draw), render to
+  private compressed textures and copy to the IOSurfaces only if that is cheaper overall.
+
 ## Next step
-- Performance step before milestone 6: draw only Sodium's visible render lists (+ facing ranges),
-  and stop waiting for the GPU every frame. Target: get Metal mode close to OpenGL (~260 FPS).
-- Then milestone 6: fog, translucent terrain (water/glass) in Metal, animated textures.
+- Milestone 6: fog, translucent terrain (water/glass) in Metal, animated textures.

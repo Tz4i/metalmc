@@ -32,7 +32,7 @@ public abstract class RenderSectionManagerMixin {
 	private void metalmc$renderLayer(ChunkRenderMatrices matrices, TerrainRenderPass pass, double x, double y, double z, CallbackInfo ci) {
 		if (pass == DefaultTerrainRenderPasses.SOLID) {
 			TerrainCamera.capture(matrices.projection(), matrices.modelView(), x, y, z);
-			metalmc$metalDrewOpaque = MetalOverlay.drawOpaqueTerrain();
+			metalmc$metalDrewOpaque = MetalOverlay.drawOpaqueTerrain(((RenderSectionManager) (Object) this).getRenderLists());
 			if (metalmc$metalDrewOpaque) {
 				ci.cancel();
 			}

@@ -107,11 +107,11 @@ public final class MetalChunkStore {
 		if (!MetalMC.isMetalActive()) {
 			return "MetalMC terrain: off";
 		}
-		return String.format("MetalMC [%s]: %d MiB, %d meshes (S %d / C %d / T %d), drawn %s",
+		return String.format("MetalMC [%s]: %d MiB, %d meshes, drawn %s",
 				MetalOverlay.mode().label(),
 				totalBytes / (1024 * 1024),
 				MESHES[0].size() + MESHES[1].size() + MESHES[2].size(),
-				MESHES[0].size(), MESHES[1].size(), MESHES[2].size(),
-				MetalOverlay.hasFailed() ? "FAILED" : String.valueOf(MetalOverlay.lastDrawCount()));
+				MetalOverlay.hasFailed() ? "FAILED"
+						: MetalOverlay.lastSectionCount() + " sections / " + MetalOverlay.lastDrawCount() + " draws");
 	}
 }

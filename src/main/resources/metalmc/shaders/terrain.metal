@@ -42,6 +42,11 @@ constant float kPositionScale = 32.0 / 1048576.0;  // 20-bit fixed point spannin
 constant float kPositionOffset = -8.0;
 constant float kAlphaCutoffs[4] = { 0.0, 0.1, 0.5, 1.0 };
 
+// Set per pipeline: false for the solid pass, true for the cutout pass. With it false the compiler
+// removes discard_fragment() entirely, which lets Apple GPUs skip shading hidden pixels (hidden
+// surface removal only works for pipelines whose fragment shader cannot discard).
+constant bool kAlphaTest [[function_constant(0)]];
+
 static float3 decodePosition(uint2 packed) {
     uint3 high = (uint3(packed.x) >> uint3(0, 10, 20)) & 0x3FFu;
     uint3 low  = (uint3(packed.y) >> uint3(0, 10, 20)) & 0x3FFu;
@@ -89,7 +94,7 @@ fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
                                    address::clamp_to_edge);
 
     float4 texel = blockAtlas.sample(atlasSampler, in.texCoord, bias(in.mipBias));
-    if (texel.a < in.alphaCutoff) {
+    if (kAlphaTest && texel.a < in.alphaCutoff) {
         discard_fragment();
     }
     TerrainFragmentOut out;
