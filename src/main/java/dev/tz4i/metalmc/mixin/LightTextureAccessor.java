@@ -12,4 +12,7 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface LightTextureAccessor {
 	@Accessor("lightPixels")
 	NativeImage metalmc$getLightPixels();
+
+	@Accessor("lightTexture")
+	net.minecraft.client.renderer.texture.DynamicTexture metalmc$getLightTexture();
 }

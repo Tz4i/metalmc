@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 
 import dev.tz4i.metalmc.MetalMC;
@@ -20,6 +21,7 @@ import me.jellysquid.mods.sodium.client.render.chunk.lists.SortedRenderLists;
 import net.minecraft.client.Minecraft;
 
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 
 /**
  * Draws the opaque terrain (solid + cutout passes) with Metal into a shared IOSurface, and blends that
@@ -158,13 +160,24 @@ public final class MetalOverlay {
 	private MetalOverlay() {
 	}
 
+	/** True between preparing Metal's opaque pass (Sodium's SOLID pass) and drawing it ({@link #flushOpaque}). */
+	private static boolean pendingOpaque;
+	private static String lastFlushReason = "-";
+
 	/**
 	 * Called when Sodium is about to draw the SOLID pass, with {@link TerrainCamera} already captured.
-	 * Draws solid + cutout in Metal and composites the result into the current framebuffer.
+	 * Prepares solid + cutout for Metal. The Metal pass itself waits ({@link #flushOpaque}) so that world draws
+	 * after the terrain (entities, ...) can be captured into it; it is drawn and composited into the main
+	 * framebuffer right before the first draw OpenGL still does, or at the translucent terrain at the latest.
 	 *
-	 * @return true if Metal drew the opaque terrain (Sodium must skip its solid and cutout draws)
+	 * @return true if Metal draws the opaque terrain (Sodium must skip its solid and cutout draws)
 	 */
 	public static boolean drawOpaqueTerrain(SortedRenderLists visible) {
+		if (pendingOpaque) {
+			// A frame that never reached its flush (interrupted): drop it.
+			pendingOpaque = false;
+			WorldCapture.reset();
+		}
 		if (failed || !MetalMC.isMetalActive() || mode != Mode.METAL || !TerrainCamera.isValid()) {
 			lastDrawCount = 0;
 			return false;
@@ -184,7 +197,46 @@ public final class MetalOverlay {
 			MetalTerrain.prepare(visible);
 			TerrainCamera.consume();
 			FrameTimings.prep = FrameTimings.smooth(FrameTimings.prep, FrameTimings.millisSince(t1));
+		} catch (Throwable t) {
+			failed = true;
+			lastDrawCount = 0;
+			MetalMC.LOGGER.error("Metal terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
+			requestOpenGlMeshes();
+			return false;
+		}
+		pendingOpaque = true;
+		WorldCapture.beginWorld();
+		if (Minecraft.useShaderTransparency()) {
+			// Fabulous graphics copies the main depth buffer around with blits we don't watch: no waiting.
+			flushOpaque("fabulous graphics");
+		}
+		return true;
+	}
 
+	/** Whether Metal's opaque pass is prepared and still waiting for world draws. */
+	public static boolean isOpaquePending() {
+		return pendingOpaque;
+	}
+
+	/** What made the last frame's Metal opaque pass draw (the first draw OpenGL had to do), for the HUD. */
+	public static String lastFlushReason() {
+		return lastFlushReason;
+	}
+
+	/**
+	 * Draws the prepared Metal opaque pass (captured sky, terrain, captured world draws) and composites it into
+	 * the main framebuffer. Called right before the first draw OpenGL still does after the terrain; no-op if
+	 * nothing is pending. Leaves all OpenGL state (framebuffer binding included) as it found it, since the
+	 * draw that triggers it has already set its own state.
+	 */
+	public static void flushOpaque(String reason) {
+		if (!pendingOpaque) {
+			return;
+		}
+		pendingOpaque = false;
+		WorldCapture.endWorld();
+		lastFlushReason = reason;
+		try {
 			// Milestone 8: captured world draws (the sky) go first; if the whole sky was captured, Metal starts
 			// from Minecraft's own clear color (the fog color) and replaces OpenGL's background.
 			boolean ownsBackground = WorldCapture.ownsBackground();
@@ -199,7 +251,8 @@ public final class MetalOverlay {
 			lastWorldDrawCount = WorldCapture.drawCount();
 			String error = MetalNative.nativeFrameDrawTerrain(frame, targetIndex, syncMode.nativeValue,
 					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(),
-					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.staging(), WorldCapture.stagingLength(),
+					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.beforeTerrain(),
+					WorldCapture.staging(), WorldCapture.stagingLength(),
 					CLEAR, NATIVE_TIMINGS);
 			WorldCapture.reset();
 			if (error != null) {
@@ -212,20 +265,33 @@ public final class MetalOverlay {
 			lastSectionCount = MetalTerrain.sectionCount();
 			lastQuadCount = MetalTerrain.quadCount();
 
-			// Sodium draws into whatever framebuffer is bound (the main target); so do we.
+			// Into the main framebuffer, even if the draw that triggered the flush targets another one.
 			long t2 = System.nanoTime();
+			RenderTarget main = Minecraft.getInstance().getMainRenderTarget();
+			int previousFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+			boolean rebind = previousFramebuffer != main.frameBufferId;
+			if (rebind) {
+				GL11.glGetIntegerv(GL11.GL_VIEWPORT, VIEWPORT);
+				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, main.frameBufferId);
+				GlStateManager._viewport(0, 0, main.width, main.height);
+			}
 			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f, null, 0, ownsBackground);
+			if (rebind) {
+				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousFramebuffer);
+				GlStateManager._viewport(VIEWPORT[0], VIEWPORT[1], VIEWPORT[2], VIEWPORT[3]);
+			}
 			FrameTimings.composite = FrameTimings.smooth(FrameTimings.composite, FrameTimings.millisSince(t2));
 			opaqueDrawnThisFrame = true;
-			return true;
 		} catch (Throwable t) {
 			failed = true;
 			lastDrawCount = 0;
+			WorldCapture.reset();
 			MetalMC.LOGGER.error("Metal terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
 			requestOpenGlMeshes();
-			return false;
 		}
 	}
+
+	private static final int[] VIEWPORT = new int[4];
 
 	/**
 	 * Called when Sodium is about to draw the TRANSLUCENT pass, with {@link TerrainCamera} captured again.

@@ -4,6 +4,8 @@ import com.mojang.blaze3d.platform.GlStateManager;
 
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL14;
+import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
@@ -96,6 +98,12 @@ final class GlComposite {
 		boolean prevCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
 		boolean prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
 		int prevDepthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
+		// The composite may run in the middle of Minecraft's draw setup (a flush before an OpenGL draw).
+		int prevSrcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB);
+		int prevDstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB);
+		int prevSrcAlpha = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
+		int prevDstAlpha = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
+		int prevBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
 
 		GlStateManager._activeTexture(GL13.GL_TEXTURE2);
 		int prevRect2 = GL11.glGetInteger(GL31.GL_TEXTURE_BINDING_RECTANGLE);
@@ -147,6 +155,8 @@ final class GlComposite {
 		GL11.glBindTexture(GL31.GL_TEXTURE_RECTANGLE, prevRect2);
 		GlStateManager._activeTexture(prevActiveTexture);
 		GlStateManager._depthFunc(prevDepthFunc);
+		GlStateManager._blendFuncSeparate(prevSrcRgb, prevDstRgb, prevSrcAlpha, prevDstAlpha);
+		GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, prevBuffer);
 		if (prevBlend) GlStateManager._enableBlend(); else GlStateManager._disableBlend();
 		if (prevDepthTest) GlStateManager._enableDepthTest(); else GlStateManager._disableDepthTest();
 		if (prevCull) GlStateManager._enableCull(); else GlStateManager._disableCull();

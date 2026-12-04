@@ -294,6 +294,33 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     (cancelled) draws are not counted.
   - Census also showed `rendertype_end_portal` (POSITION) in the world: an end portal/gateway near the player.
 
+- 8.2a deferred opaque pass (2026-12-03), user-verified (looks identical, glowing outlines OK):
+  - At Sodium SOLID Metal only prepares (texture sync, draw list); `MetalOverlay.flushOpaque(reason)` draws and
+    composites later: right before the first draw that still reaches OpenGL (hook at VertexBuffer.draw HEAD,
+    after Minecraft set its GL state: GlComposite now also restores blend func + array buffer, and the flush
+    binds the main framebuffer and restores the previous one, e.g. the entity-outline target), at
+    renderLayer(TRANSLUCENT), or at renderLevel RETURN. Metal draws a *prefix* of the frame, so order and
+    depth stay right whatever is ported. Fabulous: flushes immediately (it blits depth around).
+  - World draws: records [0, beforeTerrain) (sky) are drawn before the terrain, the rest after (ABI 17).
+  - HUD line: `world: N draws in Metal | OpenGL from: <shader that caused the flush>`.
+- 8.2b entities in Metal (2026-12-03), user-verified (mobs, hurt flash, light, items, chests, signs, shadows, eyes):
+  - Programs (own MSL in world.metal, behaviour of the 1.20.1 shaders): entity overlay family (cutout,
+    cutout_no_cull(_z_offset), smooth_cutout, translucent; solid without alpha test), lit family
+    (translucent_cull, item_entity_translucent_cull; no_outline), shadow, eyes (fog fade), text.
+    Offline harness scratch `entitytest.m` checks lighting/overlay/lightmap/eyes colors.
+  - Record grew to 384 bytes (ABI 18): light directions, inverse view rotation (fog distance uses it),
+    overlay + lightmap textures, polygon offset (-> setDepthBias), and Minecraft's own sorted index buffers
+    (translucent/sorted RenderTypes: drawn indexed from staging).
+  - Shader JSON blend: ShaderInstance.apply() applies its BlendMode right before drawing, so capture calls
+    `blend.apply()` itself before reading GL state (same effect as vanilla).
+  - Textures: block atlas -> the terrain's Metal atlas (level 0, entity types turn mipmaps off); lightmap ->
+    this frame's Metal lightmap copy; others mirrored on first use; invalidated on prepareImage,
+    releaseTextureId, DynamicTexture.upload (maps, overlay) and FontTexture.add (new glyphs).
+  - Census after 8.2b near spawn: entity draws reaching OpenGL 21 -> ~1 per frame. Still OpenGL: an end
+    portal/gateway nearby (`rendertype_end_portal` triggers the flush, so block-entity draws after it go to GL
+    too), block outline (lines), translucent entity batches ended after translucent terrain, particles, clouds.
+  - Gotcha: bumped native ABI without the Java side once -> MetalMC falls back to OpenGL (log says so).
+
 ## Next step
 - Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
   ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)

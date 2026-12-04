@@ -64,38 +64,82 @@ static NSString *const kFragmentFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"world_position_color_fragment",
     @"world_position_tex_fragment",
     @"world_position_tex_color_fragment",
+    @"entity_overlay_cutout_fragment",
+    @"entity_overlay_solid_fragment",
+    @"entity_lit_cutout_fragment",
+    @"entity_lit_fragment",
+    @"entity_shadow_fragment",
+    @"entity_eyes_fragment",
+    @"text_fragment",
 };
 
-// Vertex layouts: { stride, colorOffset (-1 = none), uvOffset (-1 = none) }; position is always float3 at 0.
-static const int kFormats[MMC_WORLD_FORMAT_COUNT][3] = {
-    { 12, -1, -1 },   // POSITION
-    { 16, 12, -1 },   // POSITION_COLOR
-    { 20, -1, 12 },   // POSITION_TEX
-    { 24, 20, 12 },   // POSITION_TEX_COLOR
+static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
+    @"world_vertex", @"world_vertex", @"world_vertex", @"world_vertex",
+    @"entity_overlay_vertex", @"entity_overlay_vertex",
+    @"entity_lit_vertex", @"entity_lit_vertex",
+    @"entity_plain_vertex", @"entity_plain_vertex",
+    @"text_vertex",
+};
+
+// Which shader attributes each program's vertex function reads (bit i = attribute i:
+// 0 position, 1 color, 2 uv0, 3 uv1, 4 uv2, 5 normal).
+static const uint32_t kProgramAttributes[MMC_WORLD_PROGRAM_COUNT] = {
+    0x07, 0x07, 0x07, 0x07,
+    0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F,
+    0x17,
+};
+
+// Vertex layouts: { stride, color, uv0, uv1, uv2, normal } byte offsets (-1 = not in this format);
+// position is always float3 at 0.
+static const int kFormats[MMC_WORLD_FORMAT_COUNT][6] = {
+    { 12, -1, -1, -1, -1, -1 },   // POSITION
+    { 16, 12, -1, -1, -1, -1 },   // POSITION_COLOR
+    { 20, -1, 12, -1, -1, -1 },   // POSITION_TEX
+    { 24, 20, 12, -1, -1, -1 },   // POSITION_TEX_COLOR
+    { 36, 12, 16, 24, 28, 32 },   // NEW_ENTITY
+    { 28, 12, 16, -1, 24, -1 },   // POSITION_COLOR_TEX_LIGHTMAP
 };
 
 // Constant defaults for attributes a layout does not have (bound at buffer index 3).
 typedef struct {
     uint8_t color[4];   // white
-    float uv[2];
+    float uv0[2];
+    int16_t uv1[2];     // overlay "none" (OverlayTexture.NO_OVERLAY = u 0, v 10)
+    int16_t uv2[2];     // full light (240, 240)
+    int8_t normal[4];   // up
 } MMCWorldDefaults;
-static const MMCWorldDefaults kDefaults = { { 255, 255, 255, 255 }, { 0, 0 } };
+static const MMCWorldDefaults kDefaults = { { 255, 255, 255, 255 }, { 0, 0 }, { 0, 10 }, { 240, 240 }, { 0, 127, 0, 0 } };
 
-static MTLVertexDescriptor *worldVertexDescriptor(uint32_t format) {
+static const MTLVertexFormat kAttributeFormats[6] = {
+    MTLVertexFormatFloat3, MTLVertexFormatUChar4Normalized, MTLVertexFormatFloat2,
+    MTLVertexFormatShort2, MTLVertexFormatShort2, MTLVertexFormatChar3Normalized,
+};
+static const NSUInteger kDefaultOffsets[6] = {
+    0, offsetof(MMCWorldDefaults, color), offsetof(MMCWorldDefaults, uv0),
+    offsetof(MMCWorldDefaults, uv1), offsetof(MMCWorldDefaults, uv2), offsetof(MMCWorldDefaults, normal),
+};
+
+static MTLVertexDescriptor *worldVertexDescriptor(uint32_t program, uint32_t format) {
     const int *f = kFormats[format];
+    uint32_t wanted = kProgramAttributes[program];
     MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
     vd.attributes[0].format = MTLVertexFormatFloat3;
     vd.attributes[0].offset = 0;
     vd.attributes[0].bufferIndex = 0;
-    vd.attributes[1].format = MTLVertexFormatUChar4Normalized;
-    vd.attributes[1].offset = f[1] >= 0 ? (NSUInteger)f[1] : offsetof(MMCWorldDefaults, color);
-    vd.attributes[1].bufferIndex = f[1] >= 0 ? 0 : 3;
-    vd.attributes[2].format = MTLVertexFormatFloat2;
-    vd.attributes[2].offset = f[2] >= 0 ? (NSUInteger)f[2] : offsetof(MMCWorldDefaults, uv);
-    vd.attributes[2].bufferIndex = f[2] >= 0 ? 0 : 3;
+    BOOL usesDefaults = NO;
+    for (int a = 1; a < 6; a++) {
+        if (!(wanted & (1u << a))) {
+            continue;
+        }
+        int offset = f[a];
+        vd.attributes[a].format = kAttributeFormats[a];
+        vd.attributes[a].offset = offset >= 0 ? (NSUInteger)offset : kDefaultOffsets[a];
+        vd.attributes[a].bufferIndex = offset >= 0 ? 0 : 3;
+        usesDefaults |= offset < 0;
+    }
     vd.layouts[0].stride = (NSUInteger)f[0];
     vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
-    if (f[1] < 0 || f[2] < 0) {
+    if (usesDefaults) {
         // Only declare the defaults buffer when an attribute reads it: Metal rejects unused layouts.
         vd.layouts[3].stride = sizeof(MMCWorldDefaults);
         vd.layouts[3].stepFunction = MTLVertexStepFunctionConstant;
@@ -110,6 +154,7 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t format) {
     NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *_pipelines;
     NSMutableDictionary<NSNumber *, id<MTLDepthStencilState>> *_depthStates;
     id<MTLSamplerState> _samplers[4];   // bit 0 = linear filtering, bit 1 = repeat
+    id<MTLSamplerState> _atlasSampler;  // block atlas: nearest, level 0 (entity render types turn mipmaps off)
     id<MTLBuffer> _fanIndices;
     NSUInteger _fanCapacity;            // in triangles
 }
@@ -126,6 +171,11 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t format) {
             sd.sAddressMode = sd.tAddressMode = (i & 2) ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
             _samplers[i] = [device newSamplerStateWithDescriptor:sd];
         }
+        MTLSamplerDescriptor *ad = [MTLSamplerDescriptor new];
+        ad.minFilter = ad.magFilter = MTLSamplerMinMagFilterNearest;
+        ad.mipFilter = MTLSamplerMipFilterNotMipmapped;   // entity render types sample level 0 only
+        ad.sAddressMode = ad.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        _atlasSampler = [device newSamplerStateWithDescriptor:ad];
     }
     return self;
 }
@@ -148,9 +198,13 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t format) {
     }
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
     desc.label = [NSString stringWithFormat:@"metalmc world %@ (format %u)", kFragmentFunctions[d->program], d->format];
-    desc.vertexFunction = [_library newFunctionWithName:@"world_vertex"];
+    desc.vertexFunction = [_library newFunctionWithName:kVertexFunctions[d->program]];
     desc.fragmentFunction = [_library newFunctionWithName:kFragmentFunctions[d->program]];
-    desc.vertexDescriptor = worldVertexDescriptor(d->format);
+    if (desc.vertexFunction == nil || desc.fragmentFunction == nil) {
+        *problem = [NSString stringWithFormat:@"world shader functions missing for program %u", d->program];
+        return nil;
+    }
+    desc.vertexDescriptor = worldVertexDescriptor(d->program, d->format);
     MTLRenderPipelineColorAttachmentDescriptor *c = desc.colorAttachments[0];
     c.pixelFormat = MTLPixelFormatBGRA8Unorm;
     c.writeMask = ((d->colorMask & 1) ? MTLColorWriteMaskRed : 0) | ((d->colorMask & 2) ? MTLColorWriteMaskGreen : 0)
@@ -219,6 +273,7 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t format) {
 
 - (NSString *)encodeDraws:(const MMCWorldDraw *)draws count:(int)count staging:(id<MTLBuffer>)staging
                quadIndices:(id<MTLBuffer>)quadIndices quadCapacity:(NSUInteger)quadCapacity
+                  lightmap:(id<MTLTexture>)lightmap blockAtlas:(id<MTLTexture>)blockAtlas
                    encoder:(id<MTLRenderCommandEncoder>)enc {
     [enc setFrontFacingWinding:MTLWindingCounterClockwise];
     [enc setVertexBytes:&kDefaults length:sizeof(kDefaults) atIndex:3];
@@ -243,13 +298,39 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t format) {
         const void *uniforms = (const uint8_t *)d + MMC_WORLD_UNIFORMS_OFFSET;
         [enc setVertexBytes:uniforms length:MMC_WORLD_UNIFORMS_SIZE atIndex:1];
         [enc setFragmentBytes:uniforms length:MMC_WORLD_UNIFORMS_SIZE atIndex:1];
-        if (d->texture != 0) {
+        if (d->flags & MMC_WORLD_BLOCK_ATLAS) {
+            [enc setFragmentTexture:blockAtlas atIndex:0];
+            [enc setFragmentSamplerState:_atlasSampler atIndex:0];
+        } else if (d->texture != 0) {
             [enc setFragmentTexture:(__bridge id<MTLTexture>)(void *)(uintptr_t)d->texture atIndex:0];
             uint32_t samplerIndex = ((d->flags & MMC_WORLD_LINEAR) ? 1 : 0) | ((d->flags & MMC_WORLD_REPEAT) ? 2 : 0);
             [enc setFragmentSamplerState:_samplers[samplerIndex] atIndex:0];
         }
+        if (d->texture1 != 0) {
+            [enc setVertexTexture:(__bridge id<MTLTexture>)(void *)(uintptr_t)d->texture1 atIndex:1];
+        }
+        if (d->flags & MMC_WORLD_FRAME_LIGHTMAP) {
+            [enc setVertexTexture:lightmap atIndex:2];
+        } else if (d->texture2 != 0) {
+            [enc setVertexTexture:(__bridge id<MTLTexture>)(void *)(uintptr_t)d->texture2 atIndex:2];
+        }
+        if (d->flags & MMC_WORLD_POLYGON_OFFSET) {
+            [enc setDepthBias:d->polygonOffsetUnits slopeScale:d->polygonOffsetFactor clamp:0];
+        } else {
+            [enc setDepthBias:0 slopeScale:0 clamp:0];
+        }
 
         uint32_t n = d->vertexCount;
+        if (d->indexType != 0) {
+            // Minecraft's own (depth-sorted) triangle indices, copied next to the vertices.
+            if (staging == nil || d->indexCount == 0) {
+                continue;
+            }
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:d->indexCount
+                             indexType:(d->indexType == 1 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32)
+                           indexBuffer:staging indexBufferOffset:d->indexOffset];
+            continue;
+        }
         switch (d->mode) {
             case MMC_WORLD_QUADS: {
                 NSUInteger quads = n / 4;

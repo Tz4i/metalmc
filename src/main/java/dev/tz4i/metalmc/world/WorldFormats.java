@@ -12,16 +12,28 @@ final class WorldFormats {
 	static final int PROGRAM_POSITION_COLOR = 1;
 	static final int PROGRAM_POSITION_TEX = 2;
 	static final int PROGRAM_POSITION_TEX_COLOR = 3;
+	static final int PROGRAM_ENTITY_OVERLAY_CUTOUT = 4;
+	static final int PROGRAM_ENTITY_OVERLAY_SOLID = 5;
+	static final int PROGRAM_ENTITY_LIT_CUTOUT = 6;
+	static final int PROGRAM_ENTITY_LIT = 7;
+	static final int PROGRAM_ENTITY_SHADOW = 8;
+	static final int PROGRAM_EYES = 9;
+	static final int PROGRAM_TEXT = 10;
+
+	static final int FORMAT_NEW_ENTITY = 4;
+	static final int FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5;
 
 	private WorldFormats() {
 	}
 
-	/** Vertex format id (same numbering as the programs), or -1 if Metal can't draw it yet. */
+	/** Vertex format id, or -1 if Metal can't draw it yet. */
 	static int format(VertexFormat format) {
 		if (format == DefaultVertexFormat.POSITION) return 0;
 		if (format == DefaultVertexFormat.POSITION_COLOR) return 1;
 		if (format == DefaultVertexFormat.POSITION_TEX) return 2;
 		if (format == DefaultVertexFormat.POSITION_TEX_COLOR) return 3;
+		if (format == DefaultVertexFormat.NEW_ENTITY) return FORMAT_NEW_ENTITY;
+		if (format == DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP) return FORMAT_POSITION_COLOR_TEX_LIGHTMAP;
 		return -1;
 	}
 
@@ -36,9 +48,44 @@ final class WorldFormats {
 		};
 	}
 
+	/** The vertex format a program's Metal shader reads. */
+	static int formatOf(int program) {
+		if (program <= PROGRAM_POSITION_TEX_COLOR) return program;
+		return program == PROGRAM_TEXT ? FORMAT_POSITION_COLOR_TEX_LIGHTMAP : FORMAT_NEW_ENTITY;
+	}
+
+	/** Whether the program samples texture 0 / the overlay (texture 1) / the lightmap (texture 2). */
+	static boolean usesTexture0(int program) {
+		return program >= PROGRAM_POSITION_TEX;
+	}
+
+	static boolean usesOverlay(int program) {
+		return program == PROGRAM_ENTITY_OVERLAY_CUTOUT || program == PROGRAM_ENTITY_OVERLAY_SOLID;
+	}
+
+	static boolean usesLightmap(int program) {
+		return program >= PROGRAM_ENTITY_OVERLAY_CUTOUT && program <= PROGRAM_ENTITY_LIT || program == PROGRAM_TEXT;
+	}
+
 	/** Program id for a vanilla core shader (by identity), or -1 if Metal has no port of it yet. */
 	static int program(ShaderInstance shader) {
 		if (shader == null) return -1;
+		if (shader == GameRenderer.getRendertypeEntityCutoutNoCullShader()
+				|| shader == GameRenderer.getRendertypeEntityCutoutShader()
+				|| shader == GameRenderer.getRendertypeEntityCutoutNoCullZOffsetShader()
+				|| shader == GameRenderer.getRendertypeEntitySmoothCutoutShader()
+				|| shader == GameRenderer.getRendertypeEntityTranslucentShader()) {
+			return PROGRAM_ENTITY_OVERLAY_CUTOUT;
+		}
+		if (shader == GameRenderer.getRendertypeEntitySolidShader()) return PROGRAM_ENTITY_OVERLAY_SOLID;
+		if (shader == GameRenderer.getRendertypeEntityTranslucentCullShader()
+				|| shader == GameRenderer.getRendertypeItemEntityTranslucentCullShader()) {
+			return PROGRAM_ENTITY_LIT_CUTOUT;
+		}
+		if (shader == GameRenderer.getRendertypeEntityNoOutlineShader()) return PROGRAM_ENTITY_LIT;
+		if (shader == GameRenderer.getRendertypeEntityShadowShader()) return PROGRAM_ENTITY_SHADOW;
+		if (shader == GameRenderer.getRendertypeEyesShader()) return PROGRAM_EYES;
+		if (shader == GameRenderer.getRendertypeTextShader()) return PROGRAM_TEXT;
 		if (shader == GameRenderer.getPositionShader()) return PROGRAM_POSITION;
 		if (shader == GameRenderer.getPositionColorShader()) return PROGRAM_POSITION_COLOR;
 		if (shader == GameRenderer.getPositionTexShader()) return PROGRAM_POSITION_TEX;

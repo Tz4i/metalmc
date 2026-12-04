@@ -3,6 +3,9 @@ package dev.tz4i.metalmc.mixin.world;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+
+import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.world.StaticBufferMirror;
 import dev.tz4i.metalmc.world.WorldCapture;
 
@@ -33,6 +36,19 @@ public abstract class VertexBufferWorldMixin {
 	@Inject(method = "close", at = @At("HEAD"))
 	private void metalmc$release(CallbackInfo ci) {
 		StaticBufferMirror.release((VertexBuffer) (Object) this);
+	}
+
+	/**
+	 * Every OpenGL draw ends here. While Metal's opaque pass is waiting, a draw reaching OpenGL was not
+	 * captured: draw Metal's pass first, so this draw lands on top of it with the right depth.
+	 * (Everything the flush changes in OpenGL is put back, so the state set up for this draw stays.)
+	 */
+	@Inject(method = "draw", at = @At("HEAD"))
+	private void metalmc$flushBeforeGl(CallbackInfo ci) {
+		if (MetalOverlay.isOpaquePending()) {
+			ShaderInstance shader = RenderSystem.getShader();
+			MetalOverlay.flushOpaque(shader != null ? shader.getName() : "draw without shader");
+		}
 	}
 
 	@Inject(method = "drawWithShader", at = @At("HEAD"), cancellable = true)

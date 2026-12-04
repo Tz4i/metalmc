@@ -47,6 +47,7 @@ public abstract class RenderSectionManagerMixin {
 			}
 			metalmc$metalDrewOpaque = false;
 		} else if (pass == DefaultTerrainRenderPasses.TRANSLUCENT) {
+			MetalOverlay.flushOpaque("translucent terrain");
 			TerrainCamera.capture(matrices.projection(), matrices.modelView(), x, y, z);
 			if (MetalOverlay.drawTranslucentTerrain()) {
 				ci.cancel();

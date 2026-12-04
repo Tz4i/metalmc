@@ -10,7 +10,15 @@ enum {
     MMC_WORLD_PROGRAM_POSITION_COLOR = 1,
     MMC_WORLD_PROGRAM_POSITION_TEX = 2,
     MMC_WORLD_PROGRAM_POSITION_TEX_COLOR = 3,
-    MMC_WORLD_PROGRAM_COUNT = 4,
+    // Milestone 8.2: entities, block entities, text (NEW_ENTITY / POSITION_COLOR_TEX_LIGHTMAP formats)
+    MMC_WORLD_PROGRAM_ENTITY_OVERLAY_CUTOUT = 4,  // entity_cutout(_no_cull)(_z_offset), smooth_cutout, translucent
+    MMC_WORLD_PROGRAM_ENTITY_OVERLAY_SOLID = 5,   // entity_solid
+    MMC_WORLD_PROGRAM_ENTITY_LIT_CUTOUT = 6,      // entity_translucent_cull, item_entity_translucent_cull
+    MMC_WORLD_PROGRAM_ENTITY_LIT = 7,             // entity_no_outline
+    MMC_WORLD_PROGRAM_ENTITY_SHADOW = 8,
+    MMC_WORLD_PROGRAM_EYES = 9,
+    MMC_WORLD_PROGRAM_TEXT = 10,
+    MMC_WORLD_PROGRAM_COUNT = 11,
 };
 
 enum {
@@ -18,7 +26,9 @@ enum {
     MMC_WORLD_FORMAT_POSITION_COLOR = 1,
     MMC_WORLD_FORMAT_POSITION_TEX = 2,
     MMC_WORLD_FORMAT_POSITION_TEX_COLOR = 3,
-    MMC_WORLD_FORMAT_COUNT = 4,
+    MMC_WORLD_FORMAT_NEW_ENTITY = 4,
+    MMC_WORLD_FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5,
+    MMC_WORLD_FORMAT_COUNT = 6,
 };
 
 enum {
@@ -35,10 +45,13 @@ enum {
     MMC_WORLD_CULL = 1 << 3,
     MMC_WORLD_LINEAR = 1 << 4,
     MMC_WORLD_REPEAT = 1 << 5,
+    MMC_WORLD_POLYGON_OFFSET = 1 << 6,  // GL_POLYGON_OFFSET_FILL: depth bias (factor, units)
+    MMC_WORLD_FRAME_LIGHTMAP = 1 << 7,  // texture 2 is Minecraft's lightmap: use this frame's Metal copy
+    MMC_WORLD_BLOCK_ATLAS = 1 << 8,     // texture 0 is the block atlas: use the terrain's Metal atlas (mipmapped)
 };
 
 // One captured draw. Must match WorldCapture.DRAW_STRIDE and its field offsets in Java.
-// Bytes 64..239 are passed to the shaders as WorldUniforms (world.metal).
+// Bytes 64..319 are passed to the shaders as WorldUniforms (world.metal).
 typedef struct {
     uint32_t program;          //   0
     uint32_t format;           //   4
@@ -62,17 +75,29 @@ typedef struct {
     float fogEnd;              // 228
     uint32_t fogShape;         // 232
     uint32_t padding0;         // 236
-    uint32_t padding1[4];      // 240
+    float light0[4];           // 240  entity light directions (xyz)
+    float light1[4];           // 256
+    float inverseViewRotation[12]; // 272  3 columns of float3, each padded to 16 bytes (Metal float3x3)
+    uint64_t texture1;         // 320  overlay texture mirror, or 0
+    uint64_t texture2;         // 328  lightmap texture mirror, or 0 (see MMC_WORLD_FRAME_LIGHTMAP)
+    float polygonOffsetFactor; // 336
+    float polygonOffsetUnits;  // 340
+    uint32_t indexOffset;      // 344  byte offset of this draw's own indices in the staging buffer
+    uint32_t indexCount;       // 348
+    uint32_t indexType;        // 352  0 = generated (by mode), 1 = uint16, 2 = uint32 (triangles; sorted quads)
+    uint32_t padding2[7];      // 356
 } MMCWorldDraw;
-_Static_assert(sizeof(MMCWorldDraw) == 256, "MMCWorldDraw must be 256 bytes");
+_Static_assert(sizeof(MMCWorldDraw) == 384, "MMCWorldDraw must be 384 bytes");
 
 #define MMC_WORLD_UNIFORMS_OFFSET 64
-#define MMC_WORLD_UNIFORMS_SIZE 176
+#define MMC_WORLD_UNIFORMS_SIZE 256
 
 @interface MMCWorldRenderer : NSObject
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library;
 // Encodes the draws into `enc`. Returns nil or an error message.
+// `lightmap` and `blockAtlas` are this frame's Metal copies, used by draws flagged FRAME_LIGHTMAP / BLOCK_ATLAS.
 - (NSString *)encodeDraws:(const MMCWorldDraw *)draws count:(int)count staging:(id<MTLBuffer>)staging
                quadIndices:(id<MTLBuffer>)quadIndices quadCapacity:(NSUInteger)quadCapacity
+                  lightmap:(id<MTLTexture>)lightmap blockAtlas:(id<MTLTexture>)blockAtlas
                    encoder:(id<MTLRenderCommandEncoder>)enc;
 @end

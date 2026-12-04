@@ -711,7 +711,8 @@ static NSString *commitAndWait(MMCFrame *frame, id<MTLCommandBuffer> cb, jint sy
 //   uniforms: 28 floats = FrameUniforms in terrain.metal (view-projection column-major with
 //             Metal's 0..1 depth range, texCoordShrink, fog parameters; see the shader)
 //   drawList: direct ByteBuffer of drawCount MMCDraw entries
-//   worldDraws / worldCount: direct ByteBuffer of MMCWorldDraw records (world.h), drawn before the terrain
+//   worldDraws / worldCount: direct ByteBuffer of MMCWorldDraw records (world.h); the first
+//             worldBeforeTerrain of them (the sky) are drawn before the terrain, the rest (entities, ...) after
 //   worldStaging / stagingLength: vertex data of the captured immediate draws
 //   clearColor: 4 floats; alpha 1 when Metal draws the whole background (sky captured), else 0
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
@@ -719,6 +720,7 @@ static NSString *commitAndWait(MMCFrame *frame, id<MTLCommandBuffer> cb, jint sy
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
                                                          jint syncMode, jfloatArray uniforms, jobject drawList,
                                                          jint drawCount, jobject worldDraws, jint worldCount,
+                                                         jint worldBeforeTerrain,
                                                          jobject worldStaging, jint stagingLength,
                                                          jfloatArray clearColor, jfloatArray timings) {
     @autoreleasepool {
@@ -782,10 +784,13 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         cb.label = @"metalmc terrain";
         encodeAtlasUpdates(frame, cb);
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-        if (worldCount > 0) {
-            NSString *worldError = [frame.worldRenderer encodeDraws:world count:worldCount staging:staging
+        jint before = MAX(0, MIN(worldBeforeTerrain, worldCount));
+        if (before > 0) {
+            NSString *worldError = [frame.worldRenderer encodeDraws:world count:before staging:staging
                                                        quadIndices:frame.quadIndices
-                                                      quadCapacity:frame.quadIndexCapacity encoder:enc];
+                                                      quadCapacity:frame.quadIndexCapacity
+                                                          lightmap:target.lightmap blockAtlas:frame.blockAtlas
+                                                           encoder:enc];
             if (worldError != nil) {
                 [enc endEncoding];
                 return mmc_jstring(env, worldError);
@@ -793,6 +798,17 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         }
         setTerrainState(frame, target, enc, frameUniforms);
         encodeDraws(frame, enc, draws, drawCount);
+        if (worldCount > before) {
+            NSString *worldError = [frame.worldRenderer encodeDraws:world + before count:worldCount - before
+                                                           staging:staging quadIndices:frame.quadIndices
+                                                      quadCapacity:frame.quadIndexCapacity
+                                                          lightmap:target.lightmap blockAtlas:frame.blockAtlas
+                                                           encoder:enc];
+            if (worldError != nil) {
+                [enc endEncoding];
+                return mmc_jstring(env, worldError);
+            }
+        }
         [enc endEncoding];
 
         NSString *error = commitAndWait(frame, cb, syncMode, NO, tStart, env, timings);

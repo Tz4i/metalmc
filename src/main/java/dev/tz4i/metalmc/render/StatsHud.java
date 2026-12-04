@@ -72,15 +72,17 @@ public final class StatsHud {
 				String.format("FPS %d | frame %.2f ms", mc.getFps(), frameMillis),
 				String.format("last %d frames: worst %.1f ms | p99 %.1f ms", historyCount, worst(), p99Millis),
 				metal
-						? String.format("Terrain: Metal | %d sections / %d + %d draws | world %d | anim %d/s | sync: %s",
+						? String.format("Terrain: Metal | %d sections / %d + %d draws | anim %d/s | sync: %s",
 								MetalOverlay.lastSectionCount(), MetalOverlay.lastDrawCount(),
-								MetalOverlay.lastTranslucentDrawCount(), MetalOverlay.lastWorldDrawCount(),
+								MetalOverlay.lastTranslucentDrawCount(),
 								MetalOverlay.animatedRegionsPerSecond(), MetalOverlay.syncMode().label())
 						: "Terrain: " + (MetalOverlay.hasFailed() ? "OpenGL (Metal FAILED, see log)" : MetalOverlay.mode().label()),
 				metal ? FrameTimings.shortLine() : "",
 				metal ? String.format("triangles %.2fM | translucent area %d%% | debug (L): %s",
 						MetalOverlay.lastTriangleCount() / 1.0e6, Math.round(MetalOverlay.lastTranslucentCoverage() * 100),
 						MetalTerrain.debugMode().label()) : "",
+				metal ? String.format("world: %d draws in Metal | OpenGL from: %s",
+						MetalOverlay.lastWorldDrawCount(), MetalOverlay.lastFlushReason()) : "",
 		};
 
 		Font font = mc.font;
