@@ -3,5 +3,6 @@
 	"key.metalmc.cycle_view": "Switch terrain: Metal / OpenGL",
 	"key.metalmc.toggle_stats": "Show/hide stats HUD",
 	"key.metalmc.toggle_sync": "Switch Metal sync: completed / scheduled (debug)",
-	"key.metalmc.cycle_debug": "Cycle Metal performance diagnostics (debug)"
+	"key.metalmc.cycle_debug": "Cycle Metal performance diagnostics (debug)",
+	"key.metalmc.draw_census": "Record draw census to the log (debug)"
 }

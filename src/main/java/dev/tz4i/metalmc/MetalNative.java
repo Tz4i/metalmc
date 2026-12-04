@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 15;
+	public static final int ABI_VERSION = 16;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -95,15 +95,21 @@ public final class MetalNative {
 	public static native void nativeFrameUploadLightmap(long frame, int index, java.nio.ByteBuffer pixels);
 
 	/**
-	 * Draws chunk meshes into target {@code index} (0 or 1, alternating per frame) and waits for the GPU
-	 * according to {@code syncMode}: 0 = until completed, 1 = until scheduled. Returns null or an error message.
+	 * Draws the opaque world into target {@code index} (0 or 1, alternating per frame): first the captured
+	 * world draws (MMCWorldDraw records, e.g. the sky), then the chunk meshes. Waits for the GPU according to
+	 * {@code syncMode}: 0 = until completed, 1 = until scheduled. {@code clearColor} has alpha 1 when Metal
+	 * draws the whole background. Returns null or an error message.
 	 *
 	 * @param uniforms 28 floats = FrameUniforms in terrain.metal (view-projection, texCoordShrink, fog)
 	 * @param drawList direct, native-order buffer of {@code drawCount} 32-byte entries (see MetalTerrain)
 	 * @param timings  out: 3 floats in ms: CPU encode+commit, CPU wait, GPU execution time (latest known)
 	 */
 	public static native String nativeFrameDrawTerrain(long frame, int index, int syncMode, float[] uniforms,
-			java.nio.ByteBuffer drawList, int drawCount, float[] timings);
+			java.nio.ByteBuffer drawList, int drawCount, java.nio.ByteBuffer worldDraws, int worldCount,
+			java.nio.ByteBuffer worldStaging, int stagingLength, float[] clearColor, float[] timings);
+
+	/** Creates an RGBA8 Metal texture from tightly packed pixels (a mirror of a GL texture). Free with {@link #nativeRelease}. */
+	public static native long nativeTextureCreate(long device, int width, int height, java.nio.ByteBuffer pixels);
 
 	/**
 	 * Draws translucent terrain for target {@code index} inside a screen rectangle (Metal pixel coordinates,

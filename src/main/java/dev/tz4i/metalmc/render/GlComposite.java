@@ -22,6 +22,7 @@ final class GlComposite {
 	private final int vao;
 	private final int opacityUniform;
 	private final int useTileMaskUniform;
+	private final int replaceUniform;
 
 	GlComposite(String vertexSource, String fragmentSource) {
 		program = link(vertexSource, fragmentSource, "Composite");
@@ -34,6 +35,7 @@ final class GlComposite {
 		GL20.glUseProgram(previousProgram);
 		opacityUniform = GL20.glGetUniformLocation(program, "Opacity");
 		useTileMaskUniform = GL20.glGetUniformLocation(program, "UseTileMask");
+		replaceUniform = GL20.glGetUniformLocation(program, "Replace");
 
 		// Core profile needs a VAO bound to draw, even with no vertex attributes.
 		vao = GL30.glGenVertexArrays();
@@ -75,15 +77,16 @@ final class GlComposite {
 	 * texture into the depth buffer wherever there is terrain. Viewport must match the texture size.
 	 */
 	void draw(int colorTexture, int depthTexture, float opacity) {
-		draw(colorTexture, depthTexture, opacity, null, 0);
+		draw(colorTexture, depthTexture, opacity, null, 0, false);
 	}
 
 	/**
 	 * Like {@link #draw(int, int, float)}, limited to {@code scissor} = {x, y, width, height} in GL window
 	 * coordinates (origin bottom-left), or the whole viewport if null. If {@code tileMaskTexture} is not 0,
-	 * pixels in tiles not marked in that mask (one texel per 16x16 tile) are skipped.
+	 * pixels in tiles not marked in that mask (one texel per 16x16 tile) are skipped. With {@code replace},
+	 * every pixel's color is overwritten (Metal drew the whole background, sky included) instead of blended.
 	 */
-	void draw(int colorTexture, int depthTexture, float opacity, int[] scissor, int tileMaskTexture) {
+	void draw(int colorTexture, int depthTexture, float opacity, int[] scissor, int tileMaskTexture, boolean replace) {
 		// Save state that Minecraft does not track (or tracks by "last value set").
 		int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
@@ -109,8 +112,8 @@ final class GlComposite {
 		GlStateManager._depthMask(true);
 		GlStateManager._disableCull();
 		GlStateManager._enableBlend();
-		// Premultiplied color; keep the framebuffer's alpha channel untouched.
-		GlStateManager._blendFuncSeparate(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ZERO, GL11.GL_ONE);
+		// Premultiplied color (or plain overwrite in replace mode); keep the framebuffer's alpha channel untouched.
+		GlStateManager._blendFuncSeparate(GL11.GL_ONE, replace ? GL11.GL_ZERO : GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ZERO, GL11.GL_ONE);
 
 		boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
 		int[] prevScissorBox = new int[4];
@@ -124,6 +127,7 @@ final class GlComposite {
 		GlStateManager._glUseProgram(program);
 		GL20.glUniform1f(opacityUniform, opacity);
 		GL20.glUniform1i(useTileMaskUniform, tileMaskTexture != 0 ? 1 : 0);
+		GL20.glUniform1i(replaceUniform, replace ? 1 : 0);
 		GlStateManager._glBindVertexArray(vao);
 		GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 

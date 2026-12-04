@@ -2,6 +2,7 @@ package dev.tz4i.metalmc.mixin.sodium;
 
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.terrain.TerrainCamera;
+import dev.tz4i.metalmc.world.WorldCapture;
 
 import me.jellysquid.mods.sodium.client.render.chunk.ChunkRenderMatrices;
 import me.jellysquid.mods.sodium.client.render.chunk.RenderSectionManager;
@@ -32,6 +33,9 @@ public abstract class RenderSectionManagerMixin {
 			cancellable = true)
 	private void metalmc$renderLayer(ChunkRenderMatrices matrices, TerrainRenderPass pass, double x, double y, double z, CallbackInfo ci) {
 		if (pass == DefaultTerrainRenderPasses.SOLID) {
+			// The sky is always drawn before the solid terrain; end its capture phase here too, in case a
+			// mod cancelled renderSky before our RETURN hook could run (Sodium does so underwater).
+			WorldCapture.endSky();
 			TerrainCamera.capture(matrices.projection(), matrices.modelView(), x, y, z);
 			metalmc$metalDrewOpaque = MetalOverlay.drawOpaqueTerrain(((RenderSectionManager) (Object) this).getRenderLists());
 			if (metalmc$metalDrewOpaque) {

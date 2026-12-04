@@ -251,7 +251,52 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
 - Cosmetic TODO: mod icon is still the template's "Mod ID" placeholder (assets/metalmc/icon.png).
 - Lesson: never run `./gradlew clean` while the dev client runs (it deletes the build dir it uses).
 
+## Milestone 8 (started 2026-12-03): whole world in Metal
+- Decision (user, 2026-12-03): go for milestone 8; CLAUDE.md goal + milestone plan updated.
+- 8.0 draw census (key N, `census/DrawCensus` + `mixin/census/*`): hooks VertexBuffer.drawWithShader /
+  draw (every Minecraft draw incl. BufferUploader immediate draws ends there), RenderType.end (render type
+  name), LevelRenderer.renderLevel / GameRenderer.renderItemInHand (phase). Records 600 frames, logs a table.
+  Daytime overworld with mobs, no chests/signs, per frame:
+  | WORLD | clouds (POSITION_COLOR QUADS, 2 passes) | 2 draws | ~38k verts |
+  |       | entity_cutout_no_cull / eyes / entity_translucent_cull / entity_cutout / entity_shadow (NEW_ENTITY) | ~25 | ~8.4k |
+  |       | position: stars (QUADS, STATIC 4680 v) + sky plane (TRIANGLE_FAN 10 v) | 2 | ~4.7k |
+  |       | position_tex: sun + moon | 2 | 12 |
+  |       | particle (PARTICLE) | 2 | ~1.2k |
+  |       | rendertype_lines (POSITION_COLOR_NORMAL, LINES): block outline | 1 | ~70 |
+  WORLD total ~33 draws, ~52k verts, 10 shaders. Not seen yet (need another census): sunrise fan
+  (position_color), rain/snow, block entities (chest/sign text), item entities, glint, block breaking.
+  HAND: 1 draw (entity_cutout). GUI: ~320 draws.
+- Census found a HUD bug: the frame graph issued ~300 GL draws per frame (one per GuiGraphics.fill in
+  1.20.1). Fixed by wrapping the HUD in GuiGraphics.drawManaged (one flush).
+
+- 8.1 sky in Metal done (2026-12-03), user-verified: day, sunset glow, night (moon/stars), rain, underwater.
+  - Generic capture machinery (`world/`, `mixin/world/`, native `world.m` + `world.h`, shaders `world.metal`):
+    - `WorldCapture`: inside LevelRenderer.renderSky (only when Metal draws this frame), each draw becomes a
+      256-byte MMCWorldDraw record: program (vanilla core shader by identity), vertex format, mode, vertex
+      data (per-frame staging copy, or a mirrored static buffer), modelView, projection (GL->Metal depth
+      remap), RenderSystem shader color, fog (start/end/color/shape), Sampler0 texture mirror, and the actual
+      GL state via glGet (blend enable + 4 factors, depth test/func/mask, cull, color mask). The GL draw is
+      cancelled (BufferUploader.drawWithShader: also release() the RenderedBuffer; VertexBuffer.drawWithShader).
+    - Replayed at the start of the opaque terrain pass in the same encoder, before the terrain.
+    - `StaticBufferMirror`: STATIC VertexBuffers mirrored on upload, freed on close. The sky's buffers are built
+      in the LevelRenderer constructor before Metal exists, so they are rebuilt once via invoker
+      (createStars/createLightSky/createDarkSky; stars use a fixed seed -> identical).
+    - `TextureMirror`: GL texture read back on first use, dropped on TextureUtil.prepareImage/releaseTextureId.
+    - Native `MMCWorldRenderer`: pipeline cache keyed by program/format/blend/masks, depth-state cache, 4
+      samplers, triangle-fan index buffer; missing attributes (color, uv) come from a constant-step defaults
+      buffer (only declared when used: Metal rejects unused layouts). Verified offline (scratch worldtest.m).
+    - Programs ported (own MSL, same behaviour as 1.20.1): position, position_color, position_tex, position_tex_color.
+  - All-or-nothing: if every sky draw is captured, Metal clears to FogRenderer's fogRed/Green/Blue (= GL's clear
+    color) with alpha 1 and the opaque composite REPLACES the background (`Replace` uniform); otherwise old
+    behaviour (alpha 0 clear, blend over GL).
+  - Gotchas: Sodium cancels renderSky at HEAD underwater, skipping RETURN hooks -> sky phase also ended at
+    renderLayer(SOLID) and at renderLevel RETURN. Census now counts at VertexBuffer.draw() so captured
+    (cancelled) draws are not counted.
+  - Census also showed `rendertype_end_portal` (POSITION) in the world: an end portal/gateway near the player.
+
 ## Next step
 - Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
   ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)
-- Bigger FPS gains need fewer mid-frame hand-offs: "whole world in Metal" (milestone 8+, not decided).
+- 8.2: entities and block entities in Metal (NEW_ENTITY format; entity_cutout(_no_cull), entity_solid,
+  entity_translucent(_cull), eyes, entity_shadow, text, end_portal...): needs lightmap + overlay textures,
+  normals/lighting (Light0/Light1 directions), per-RenderType state. Then translucent no longer needs GL depth.

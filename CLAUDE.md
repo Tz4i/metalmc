@@ -1,8 +1,12 @@
-# Metal terrain renderer for Minecraft 1.20.1
+# MetalMC: Metal world renderer for Minecraft 1.20.1
 
 ## Goal
-A Fabric mod for **Minecraft 1.20.1** that draws **terrain (chunks) with Apple Metal** on Apple Silicon Macs.
-Everything else (GUI, entities, particles, sky, etc.) stays on Minecraft's normal OpenGL renderer.
+A Fabric mod for **Minecraft 1.20.1** that draws **the world with Apple Metal** on Apple Silicon Macs.
+- Milestones 1-7 (done): terrain (Sodium's chunk meshes) is drawn by Metal; everything else stays on OpenGL.
+- Milestone 8+ (decided 2026-12-03): move the rest of the world to Metal too (sky, entities, block entities,
+  particles, clouds, weather, outlines), so only the GUI and the hand stay on OpenGL. Goal: one Metal->OpenGL
+  hand-off per frame instead of several mid-frame ones (that hand-off overhead is most of the remaining gap
+  to plain Sodium, see docs/NOTES.md milestone 7).
 The Metal image is combined with the OpenGL frame each frame (shared IOSurface / texture).
 
 This is an original project. It is not a port or rewrite of any other mod.
@@ -59,3 +63,9 @@ docs/NOTES.md       progress log: update at the end of every session
 5. Depth: OpenGL entities/particles must sort correctly against Metal terrain (share/copy depth).
 6. Fog, lighting, translucent blocks (water, glass), animated textures.
 7. Performance: culling, buffer reuse, measure FPS vs plain Sodium.
+8. Whole world in Metal, in small steps, each leaving the game fully working:
+   - 8.0 draw census: log which shaders / vertex formats / render types the non-terrain world uses (porting list)
+   - 8.1 sky (sky, sun/moon, stars) in Metal: builds the generic draw-capture + texture-mirroring machinery
+   - 8.2 entities and block entities in Metal (then the translucent pass no longer needs OpenGL's depth)
+   - 8.3 particles, clouds, weather, block outline / breaking: the whole world in Metal, one composite per frame
+   - Anything not yet ported must keep working through OpenGL (fallback), and key O must still switch it all back.

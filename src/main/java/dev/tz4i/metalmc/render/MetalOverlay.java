@@ -9,9 +9,11 @@ import com.mojang.blaze3d.systems.RenderSystem;
 
 import dev.tz4i.metalmc.MetalMC;
 import dev.tz4i.metalmc.MetalNative;
+import dev.tz4i.metalmc.mixin.world.FogRendererAccessor;
 import dev.tz4i.metalmc.terrain.MetalChunkStore;
 import dev.tz4i.metalmc.terrain.MetalTerrain;
 import dev.tz4i.metalmc.terrain.TerrainCamera;
+import dev.tz4i.metalmc.world.WorldCapture;
 
 import me.jellysquid.mods.sodium.client.render.chunk.lists.SortedRenderLists;
 
@@ -56,6 +58,8 @@ public final class MetalOverlay {
 	private static int animatedRegionsPerSecond;
 	private static long animatedSecondStart;
 	private static final float[] NATIVE_TIMINGS = new float[3];
+	private static final float[] CLEAR = new float[4];
+	private static int lastWorldDrawCount;
 
 	/** Who draws the opaque terrain. Toggled at runtime with the O key, for A/B comparison. */
 	public enum Mode {
@@ -181,8 +185,23 @@ public final class MetalOverlay {
 			TerrainCamera.consume();
 			FrameTimings.prep = FrameTimings.smooth(FrameTimings.prep, FrameTimings.millisSince(t1));
 
+			// Milestone 8: captured world draws (the sky) go first; if the whole sky was captured, Metal starts
+			// from Minecraft's own clear color (the fog color) and replaces OpenGL's background.
+			boolean ownsBackground = WorldCapture.ownsBackground();
+			if (ownsBackground) {
+				CLEAR[0] = FogRendererAccessor.metalmc$getFogRed();
+				CLEAR[1] = FogRendererAccessor.metalmc$getFogGreen();
+				CLEAR[2] = FogRendererAccessor.metalmc$getFogBlue();
+				CLEAR[3] = 1.0f;
+			} else {
+				CLEAR[0] = CLEAR[1] = CLEAR[2] = CLEAR[3] = 0.0f;
+			}
+			lastWorldDrawCount = WorldCapture.drawCount();
 			String error = MetalNative.nativeFrameDrawTerrain(frame, targetIndex, syncMode.nativeValue,
-					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(), NATIVE_TIMINGS);
+					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(),
+					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.staging(), WorldCapture.stagingLength(),
+					CLEAR, NATIVE_TIMINGS);
+			WorldCapture.reset();
 			if (error != null) {
 				throw new IllegalStateException(error);
 			}
@@ -195,7 +214,7 @@ public final class MetalOverlay {
 
 			// Sodium draws into whatever framebuffer is bound (the main target); so do we.
 			long t2 = System.nanoTime();
-			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f);
+			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f, null, 0, ownsBackground);
 			FrameTimings.composite = FrameTimings.smooth(FrameTimings.composite, FrameTimings.millisSince(t2));
 			opaqueDrawnThisFrame = true;
 			return true;
@@ -253,7 +272,7 @@ public final class MetalOverlay {
 			SCISSOR[2] = rw;
 			SCISSOR[3] = rh;
 			composite.draw(glTextures[targetIndex][TRANS_COLOR], glTextures[targetIndex][TRANS_DEPTH], 1.0f, SCISSOR,
-					glTextures[targetIndex][TILE_MASK]);
+					glTextures[targetIndex][TILE_MASK], false);
 			FrameTimings.translucent = FrameTimings.smooth(FrameTimings.translucent, FrameTimings.millisSince(t0));
 			FrameTimings.translucentGpu = FrameTimings.smooth(FrameTimings.translucentGpu, NATIVE_TIMINGS[2]);
 			return true;
@@ -279,6 +298,11 @@ public final class MetalOverlay {
 	/** Translucent draw calls Metal issued in the last frame, for the HUD. */
 	public static int lastTranslucentDrawCount() {
 		return lastTranslucentDrawCount;
+	}
+
+	/** Captured world draws (sky, ...) Metal replayed in the last frame, for the HUD. */
+	public static int lastWorldDrawCount() {
+		return lastWorldDrawCount;
 	}
 
 	/** Draw calls Metal issued in the last frame, for the F3 screen. */
@@ -312,7 +336,8 @@ public final class MetalOverlay {
 
 	private static void ensureResources(int w, int h) throws IOException {
 		if (frame == 0) {
-			frame = MetalNative.nativeFrameCreate(MetalMC.device(), readResource("/metalmc/shaders/terrain.metal"));
+			frame = MetalNative.nativeFrameCreate(MetalMC.device(),
+					readResource("/metalmc/shaders/terrain.metal") + "\n" + readResource("/metalmc/shaders/world.metal"));
 			for (int[] textures : glTextures) {
 				for (int i = 0; i < textures.length; i++) {
 					textures[i] = GL11.glGenTextures();

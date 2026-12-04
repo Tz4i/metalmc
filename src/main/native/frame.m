@@ -41,6 +41,7 @@
 #include <string.h>
 #include <time.h>
 #import "metalmc.h"
+#import "world.h"
 
 // Must match MetalTerrain.DRAW_STRIDE and the layout written in MetalTerrain.buildDrawList.
 typedef struct {
@@ -102,6 +103,7 @@ static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.meta
 @property(nonatomic, strong) id<MTLRenderPipelineState> cutoutPipeline;  // fragment shader with alpha test
 @property(nonatomic, strong) id<MTLRenderPipelineState> translucentPipeline;  // premultiplied alpha blending
 @property(nonatomic, strong) id<MTLComputePipelineState> tileCopyPipeline;    // translucent tile copy-out
+@property(nonatomic, strong) MMCWorldRenderer *worldRenderer;                 // captured world draws (sky, ...)
 @property(nonatomic, strong) id<MTLTexture> transPrivColor;  // private BGRA8, translucent layer before copy-out
 @property(nonatomic, strong) id<MTLTexture> transPrivDepth;  // private R32Float, translucent depth before copy-out
 @property(nonatomic, strong) id<MTLDepthStencilState> depthLessEqualWrite;
@@ -255,6 +257,7 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         frame.cutoutPipeline = pipelines[1];
         frame.translucentPipeline = pipelines[2];
         frame.tileCopyPipeline = tileCopyPipeline;
+        frame.worldRenderer = [[MMCWorldRenderer alloc] initWithDevice:device library:library];
         frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
 
         NSMutableArray<MMCTarget *> *targets = [NSMutableArray array];
@@ -703,15 +706,21 @@ static NSString *commitAndWait(MMCFrame *frame, id<MTLCommandBuffer> cb, jint sy
     return nil;
 }
 
-// Draws the given chunk meshes into target `index` and waits according to `syncMode` (see top of file).
+// Draws the opaque world into target `index` and waits according to `syncMode` (see top of file):
+// first the captured world draws (milestone 8: the sky) in OpenGL's order, then the terrain.
 //   uniforms: 28 floats = FrameUniforms in terrain.metal (view-projection column-major with
 //             Metal's 0..1 depth range, texCoordShrink, fog parameters; see the shader)
 //   drawList: direct ByteBuffer of drawCount MMCDraw entries
+//   worldDraws / worldCount: direct ByteBuffer of MMCWorldDraw records (world.h), drawn before the terrain
+//   worldStaging / stagingLength: vertex data of the captured immediate draws
+//   clearColor: 4 floats; alpha 1 when Metal draws the whole background (sky captured), else 0
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
 // Returns null on success or an error message.
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
                                                          jint syncMode, jfloatArray uniforms, jobject drawList,
-                                                         jint drawCount, jfloatArray timings) {
+                                                         jint drawCount, jobject worldDraws, jint worldCount,
+                                                         jobject worldStaging, jint stagingLength,
+                                                         jfloatArray clearColor, jfloatArray timings) {
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
@@ -723,11 +732,41 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         MMCTarget *target = frame.targets[index];
         float frameUniforms[28];
         (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
+        float clear[4];
+        (*env)->GetFloatArrayRegion(env, clearColor, 0, 4, clear);
+
+        // Captured world draws and their vertex data.
+        const MMCWorldDraw *world = NULL;
+        id<MTLBuffer> staging = nil;
+        if (worldCount > 0) {
+            world = (*env)->GetDirectBufferAddress(env, worldDraws);
+            jlong worldCapacity = (*env)->GetDirectBufferCapacity(env, worldDraws);
+            if (world == NULL || worldCapacity < (jlong)worldCount * (jlong)sizeof(MMCWorldDraw)) {
+                return mmc_jstring(env, @"world draw buffer too small or not direct");
+            }
+            NSUInteger worldQuads = 0;
+            for (jint i = 0; i < worldCount; i++) {
+                if (world[i].mode == MMC_WORLD_QUADS) {
+                    worldQuads = MAX(worldQuads, (NSUInteger)world[i].vertexCount / 4);
+                }
+            }
+            if (![frame ensureQuadIndices:worldQuads]) {
+                return mmc_jstring(env, @"could not allocate quad indices for world draws");
+            }
+            if (stagingLength > 0) {
+                const void *bytes = (*env)->GetDirectBufferAddress(env, worldStaging);
+                if (bytes == NULL || (*env)->GetDirectBufferCapacity(env, worldStaging) < stagingLength) {
+                    return mmc_jstring(env, @"world staging buffer too small or not direct");
+                }
+                staging = [frame.device newBufferWithBytes:bytes length:(NSUInteger)stagingLength
+                                                   options:MTLResourceStorageModeShared];
+            }
+        }
 
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = target.color;
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(clear[0], clear[1], clear[2], clear[3]);
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[1].texture = target.depthOut;
         pass.colorAttachments[1].loadAction = MTLLoadActionClear;
@@ -743,6 +782,15 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         cb.label = @"metalmc terrain";
         encodeAtlasUpdates(frame, cb);
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+        if (worldCount > 0) {
+            NSString *worldError = [frame.worldRenderer encodeDraws:world count:worldCount staging:staging
+                                                       quadIndices:frame.quadIndices
+                                                      quadCapacity:frame.quadIndexCapacity encoder:enc];
+            if (worldError != nil) {
+                [enc endEncoding];
+                return mmc_jstring(env, worldError);
+            }
+        }
         setTerrainState(frame, target, enc, frameUniforms);
         encodeDraws(frame, enc, draws, drawCount);
         [enc endEncoding];

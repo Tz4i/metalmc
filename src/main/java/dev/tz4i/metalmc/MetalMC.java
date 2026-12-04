@@ -2,6 +2,7 @@ package dev.tz4i.metalmc;
 
 import com.mojang.blaze3d.platform.InputConstants;
 
+import dev.tz4i.metalmc.census.DrawCensus;
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.render.StatsHud;
 import dev.tz4i.metalmc.terrain.MetalTerrain;
@@ -76,6 +77,10 @@ public class MetalMC implements ClientModInitializer {
 			KeyMapping syncKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.toggle_sync", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, "key.categories.metalmc"));
 
+			// Key: record a draw census (which shaders / formats / render types the world uses) into the log.
+			KeyMapping censusKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.draw_census", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_N, "key.categories.metalmc"));
+
 			// Key: performance diagnostics (normal / no face culling / no draws).
 			KeyMapping debugKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.cycle_debug", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_L, "key.categories.metalmc"));
@@ -92,6 +97,10 @@ public class MetalMC implements ClientModInitializer {
 				while (debugKey.consumeClick()) {
 					MetalTerrain.DebugMode debug = MetalTerrain.cycleDebugMode();
 					client.gui.setOverlayMessage(Component.literal("MetalMC debug: " + debug.label()), false);
+				}
+				while (censusKey.consumeClick()) {
+					DrawCensus.start();
+					client.gui.setOverlayMessage(Component.literal("MetalMC: recording draw census (see log)"), false);
 				}
 				while (syncKey.consumeClick()) {
 					MetalOverlay.SyncMode sync = MetalOverlay.toggleSyncMode();

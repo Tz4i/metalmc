@@ -72,10 +72,10 @@ public final class StatsHud {
 				String.format("FPS %d | frame %.2f ms", mc.getFps(), frameMillis),
 				String.format("last %d frames: worst %.1f ms | p99 %.1f ms", historyCount, worst(), p99Millis),
 				metal
-						? String.format("Terrain: Metal | %d sections / %d + %d draws | anim %d/s | sync: %s",
+						? String.format("Terrain: Metal | %d sections / %d + %d draws | world %d | anim %d/s | sync: %s",
 								MetalOverlay.lastSectionCount(), MetalOverlay.lastDrawCount(),
-								MetalOverlay.lastTranslucentDrawCount(), MetalOverlay.animatedRegionsPerSecond(),
-								MetalOverlay.syncMode().label())
+								MetalOverlay.lastTranslucentDrawCount(), MetalOverlay.lastWorldDrawCount(),
+								MetalOverlay.animatedRegionsPerSecond(), MetalOverlay.syncMode().label())
 						: "Terrain: " + (MetalOverlay.hasFailed() ? "OpenGL (Metal FAILED, see log)" : MetalOverlay.mode().label()),
 				metal ? FrameTimings.shortLine() : "",
 				metal ? String.format("triangles %.2fM | translucent area %d%% | debug (L): %s",
@@ -84,19 +84,24 @@ public final class StatsHud {
 		};
 
 		Font font = mc.font;
-		int width = GRAPH_FRAMES;
+		int maxWidth = GRAPH_FRAMES;
 		for (String line : lines) {
-			width = Math.max(width, font.width(line));
+			maxWidth = Math.max(maxWidth, font.width(line));
 		}
+		final int width = maxWidth;
 		int lineHeight = font.lineHeight + 1;
 		int graphTop = 4 + lineHeight * lines.length + 2;
 		int graphBottom = graphTop + GRAPH_HEIGHT;
 
-		graphics.fill(2, 2, 6 + width, graphBottom + 2, 0x90000000);
-		for (int i = 0; i < lines.length; i++) {
-			graphics.drawString(font, lines[i], 4, 4 + i * lineHeight, 0xFFFFFFFF, false);
-		}
-		drawGraph(graphics, 4, graphBottom);
+		// drawManaged batches everything into one flush; otherwise 1.20.1 issues a separate GL draw for every
+		// fill() call, and the ~300 graph bars alone cost ~300 draws per frame (found by the draw census).
+		graphics.drawManaged(() -> {
+			graphics.fill(2, 2, 6 + width, graphBottom + 2, 0x90000000);
+			for (int i = 0; i < lines.length; i++) {
+				graphics.drawString(font, lines[i], 4, 4 + i * lineHeight, 0xFFFFFFFF, false);
+			}
+			drawGraph(graphics, 4, graphBottom);
+		});
 	}
 
 	/** Newest frame on the right. Green: faster than 120 FPS, yellow: 60-120 FPS, red: slower than 60 FPS. */
