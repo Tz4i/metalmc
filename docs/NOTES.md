@@ -439,6 +439,11 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     (Sodium has no OpenGL meshes) -> water vanished. Now Metal's separate translucent pass also runs in Fabulous,
     composited into Minecraft's translucent layer target (bound explicitly; alpha blended so the layer merge sees
     it). Glowing mobs (259): Metal 109 FPS / 9.07 ms vs OpenGL 135 / 7.50 -> outlines should not flush (next).
+- Glowing outlines without a flush (2026-12-05): outline draws (rendertype_outline: no depth test, into the
+  entity outline target) and the entity_outline post effect (only its own "final"/"swap" targets) never touch
+  the main framebuffer, and doEntityOutline blends the target onto the screen after renderLevel (after Metal's
+  final flush). So VertexBuffer.draw no longer flushes for them (`world/OutlineDraws`): OpenGL draws them on the
+  side, Metal keeps the whole world. Glowing mobs (267): Metal 182 FPS / 5.44 ms vs OpenGL 125 / 7.87.
 
 ## Next step
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),

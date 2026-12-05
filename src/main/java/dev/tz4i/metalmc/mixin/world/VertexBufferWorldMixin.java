@@ -7,6 +7,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.world.StaticBufferMirror;
+import dev.tz4i.metalmc.world.OutlineDraws;
 import dev.tz4i.metalmc.world.WorldCapture;
 
 import net.minecraft.client.renderer.ShaderInstance;
@@ -45,7 +46,8 @@ public abstract class VertexBufferWorldMixin {
 	 */
 	@Inject(method = "draw", at = @At("HEAD"))
 	private void metalmc$flushBeforeGl(CallbackInfo ci) {
-		if (MetalOverlay.isOpaquePending()) {
+		// Glowing outlines go to their own target and never touch the main framebuffer: no flush needed.
+		if (MetalOverlay.isOpaquePending() && !OutlineDraws.isOutlineDraw()) {
 			ShaderInstance shader = RenderSystem.getShader();
 			MetalOverlay.flushOpaque(shader != null ? shader.getName() : "draw without shader");
 		}

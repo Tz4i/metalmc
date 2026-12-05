@@ -1,6 +1,7 @@
 package dev.tz4i.metalmc.mixin.world;
 
 import dev.tz4i.metalmc.world.FabulousLayers;
+import dev.tz4i.metalmc.world.OutlineDraws;
 
 import net.minecraft.client.renderer.PostChain;
 
@@ -16,6 +17,13 @@ public abstract class PostChainFabulousMixin {
 	private void metalmc$skipMerge(float partialTick, CallbackInfo ci) {
 		if (FabulousLayers.skipMerge((PostChain) (Object) this)) {
 			ci.cancel();
+			return;
 		}
+		OutlineDraws.beginEffect((PostChain) (Object) this);
+	}
+
+	@Inject(method = "process", at = @At("RETURN"))
+	private void metalmc$endEffect(float partialTick, CallbackInfo ci) {
+		OutlineDraws.endEffect();
 	}
 }

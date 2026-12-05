@@ -6,9 +6,13 @@ import net.minecraft.client.renderer.PostChain;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
-/** Minecraft's Fabulous layer merge ("transparency" post effect), to recognize it (milestone 8.7). */
+/** Minecraft's Fabulous layer merge ("transparency" post effect) and outline effect, to recognize them. */
 @Mixin(LevelRenderer.class)
 public interface LevelRendererFabulousAccessor {
 	@Accessor("transparencyChain")
 	PostChain metalmc$getTransparencyChain();
+
+	/** The glowing-outline post effect (blurs the outline target; never reads the main framebuffer). */
+	@Accessor("entityEffect")
+	PostChain metalmc$getEntityEffect();
 }
