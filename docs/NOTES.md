@@ -359,7 +359,10 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   position_tex_color fragment, same math), BLOCK format 9. Its blend (DST_COLOR/SRC_COLOR from the render type)
   and polygon offset come through the usual GL state capture.
 
+- World border: already Metal without changes (position_tex + POSITION_TEX like the sky; polygon offset and blend
+  through the GL state capture). User-verified 2026-12-05: HUD stays `end of frame` next to a border.
+
 ## Next step
-- Still OpenGL sometimes (census N to confirm): world border, debug renderers (F3 chunk borders, etc.),
+- Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).
 - Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).
