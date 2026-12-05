@@ -367,6 +367,15 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   (milestone 7: ~72%). Metal HUD: cpu prep 0.06, enc 0.42, wait 0.23, comp 0.05 ms; GPU 2.38 ms; one composite
   per frame (`end of frame`). Metal p99 8.7 ms vs GL 11.1 ms (GL worst 45.7 ms right after the O switch reload).
 
+- 8.4 final pass without depth (2026-12-05): the end-of-frame flush moved from LevelRenderer.renderLevel RETURN to
+  GameRenderer right after that call returns (`GameRendererWorldMixin`), so mods' end-of-level hooks (Fabric
+  WorldRenderEvents.END) still go through the normal path. Minecraft clears depth before the hand and the GUI
+  doesn't use it, so that final pass keeps depth on-chip: attachment 1 goes to a memoryless R32F scratch, depth
+  store DontCare, and the GL composite is color only (`NoDepth`: no depth read/test/write; skips alpha-0 pixels
+  when not replacing). Mid-frame flushes still send depth. `-Dmetalmc.finalPass=false` = old behaviour. ABI 20.
+  Same lake spot, user-verified looks (hand, outline): Metal 288 FPS / 3.45 ms (gpu 2.23, enc 0.36, wait 0.19,
+  comp 0.04) vs OpenGL 341 FPS / 2.92 ms = ~84% (before: 268 vs 330, ~81%). Metal p99 8.1 ms vs GL 8.0 ms.
+
 ## Next step
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).

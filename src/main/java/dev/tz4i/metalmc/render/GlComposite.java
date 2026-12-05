@@ -25,6 +25,7 @@ final class GlComposite {
 	private final int opacityUniform;
 	private final int useTileMaskUniform;
 	private final int replaceUniform;
+	private final int noDepthUniform;
 
 	GlComposite(String vertexSource, String fragmentSource) {
 		program = link(vertexSource, fragmentSource, "Composite");
@@ -38,6 +39,7 @@ final class GlComposite {
 		opacityUniform = GL20.glGetUniformLocation(program, "Opacity");
 		useTileMaskUniform = GL20.glGetUniformLocation(program, "UseTileMask");
 		replaceUniform = GL20.glGetUniformLocation(program, "Replace");
+		noDepthUniform = GL20.glGetUniformLocation(program, "NoDepth");
 
 		// Core profile needs a VAO bound to draw, even with no vertex attributes.
 		vao = GL30.glGenVertexArrays();
@@ -89,6 +91,16 @@ final class GlComposite {
 	 * every pixel's color is overwritten (Metal drew the whole background, sky included) instead of blended.
 	 */
 	void draw(int colorTexture, int depthTexture, float opacity, int[] scissor, int tileMaskTexture, boolean replace) {
+		draw(colorTexture, depthTexture, opacity, scissor, tileMaskTexture, replace, true);
+	}
+
+	/**
+	 * With {@code withDepth} false only the color is composited: the depth image is neither read nor written
+	 * (OpenGL's depth buffer is left alone), and pixels Metal left fully transparent are skipped instead.
+	 * For a final Metal pass, after which nothing needs the world's depth.
+	 */
+	void draw(int colorTexture, int depthTexture, float opacity, int[] scissor, int tileMaskTexture, boolean replace,
+			boolean withDepth) {
 		// Save state that Minecraft does not track (or tracks by "last value set").
 		int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
@@ -117,10 +129,15 @@ final class GlComposite {
 		GlStateManager._activeTexture(GL13.GL_TEXTURE0);
 		int prevRect0 = GL11.glGetInteger(GL31.GL_TEXTURE_BINDING_RECTANGLE);
 
-		// Depth writes need the depth test enabled; ALWAYS so Metal's depth replaces what is there.
-		GlStateManager._enableDepthTest();
-		GlStateManager._depthFunc(GL11.GL_ALWAYS);
-		GlStateManager._depthMask(true);
+		if (withDepth) {
+			// Depth writes need the depth test enabled; ALWAYS so Metal's depth replaces what is there.
+			GlStateManager._enableDepthTest();
+			GlStateManager._depthFunc(GL11.GL_ALWAYS);
+			GlStateManager._depthMask(true);
+		} else {
+			GlStateManager._disableDepthTest();
+			GlStateManager._depthMask(false);
+		}
 		GlStateManager._disableCull();
 		GlStateManager._enableBlend();
 		GlStateManager._colorMask(true, true, true, true);
@@ -141,6 +158,7 @@ final class GlComposite {
 		GL20.glUniform1f(opacityUniform, opacity);
 		GL20.glUniform1i(useTileMaskUniform, tileMaskTexture != 0 ? 1 : 0);
 		GL20.glUniform1i(replaceUniform, replace ? 1 : 0);
+		GL20.glUniform1i(noDepthUniform, withDepth ? 0 : 1);
 		GlStateManager._glBindVertexArray(vao);
 		GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 

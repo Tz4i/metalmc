@@ -232,6 +232,23 @@ public final class MetalOverlay {
 	 * draw that triggers it has already set its own state.
 	 */
 	public static void flushOpaque(String reason) {
+		flushOpaque(reason, false);
+	}
+
+	/**
+	 * End of the level (called right after LevelRenderer.renderLevel returns, so after every world draw, mods'
+	 * end-of-level events included): Minecraft clears the depth buffer before drawing the hand and the GUI
+	 * does not use it, so the world's depth never has to reach OpenGL. Metal keeps it on-chip and only the
+	 * color is composited (milestone 8.4).
+	 */
+	public static void flushFinal() {
+		flushOpaque("end of frame", FINAL_PASS_ENABLED);
+	}
+
+	/** -Dmetalmc.finalPass=false keeps sending depth to OpenGL at the end of the frame (for comparison). */
+	private static final boolean FINAL_PASS_ENABLED = !"false".equals(System.getProperty("metalmc.finalPass"));
+
+	private static void flushOpaque(String reason, boolean finalPass) {
 		if (!pendingOpaque) {
 			return;
 		}
@@ -257,7 +274,7 @@ public final class MetalOverlay {
 					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.beforeTerrain(),
 					WorldCapture.beforeTranslucent(),
 					WorldCapture.staging(), WorldCapture.stagingLength(),
-					CLEAR, NATIVE_TIMINGS);
+					CLEAR, finalPass, NATIVE_TIMINGS);
 			WorldCapture.reset();
 			if (error != null) {
 				throw new IllegalStateException(error);
@@ -279,7 +296,8 @@ public final class MetalOverlay {
 				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, main.frameBufferId);
 				GlStateManager._viewport(0, 0, main.width, main.height);
 			}
-			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f, null, 0, ownsBackground);
+			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f, null, 0, ownsBackground,
+					!finalPass);
 			if (rebind) {
 				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousFramebuffer);
 				GlStateManager._viewport(VIEWPORT[0], VIEWPORT[1], VIEWPORT[2], VIEWPORT[3]);

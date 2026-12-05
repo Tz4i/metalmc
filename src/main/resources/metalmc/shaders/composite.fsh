@@ -9,6 +9,8 @@ uniform sampler2DRect TileMask;
 uniform int UseTileMask;
 // 1 = Metal drew the whole background (sky included): write every pixel instead of only terrain pixels.
 uniform int Replace;
+// 1 = color only (final Metal pass): MetalDepth holds no data this frame, OpenGL's depth is not written.
+uniform int NoDepth;
 // Fade factor (1 = fully opaque). The image is premultiplied, so scale all channels.
 uniform float Opacity;
 
@@ -25,6 +27,17 @@ void main() {
         discard;
     }
 
+    vec4 color = texture(MetalImage, coord);
+    if (NoDepth != 0) {
+        // Premultiplied: a fully transparent pixel would not change anything; skip it.
+        if (Replace == 0 && color.a <= 0.0) {
+            discard;
+        }
+        gl_FragDepth = 1.0;   // ignored: depth test and depth writes are off
+        fragColor = color * Opacity;
+        return;
+    }
+
     // Metal depth is already OpenGL window depth. 1.0 = no terrain here: leave GL's color and depth alone,
     // unless Metal drew the background too (then the sky pixel is written; its depth 1.0 equals the clear).
     float depth = texture(MetalDepth, coord).r;
@@ -32,5 +45,5 @@ void main() {
         discard;
     }
     gl_FragDepth = depth;
-    fragColor = texture(MetalImage, coord) * Opacity;
+    fragColor = color * Opacity;
 }

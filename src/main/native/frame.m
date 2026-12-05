@@ -111,6 +111,8 @@ static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.meta
 @property(nonatomic, strong) id<MTLDepthStencilState> depthLessEqualWrite;
 @property(nonatomic, strong) id<MTLTexture> depth;        // Depth32Float, private; written by the opaque pass and
                                                           // reused by the translucent pass of the same frame
+// Attachment 1 of a final pass (nothing after it needs depth in OpenGL): on-chip only, never stored.
+@property(nonatomic, strong) id<MTLTexture> depthOutScratch;
 @property(nonatomic, strong) id<MTLTexture> blockAtlas;   // RGBA8, mipmapped copy of Minecraft's block atlas
 @property(nonatomic, strong) id<MTLBuffer> quadIndices;   // 0,1,2, 2,3,0 per quad (uint32)
 // Animated-texture updates waiting for the next draw, applied with a blit at the start of that
@@ -411,6 +413,24 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
         }
         frame.transPrivColor.label = @"metalmc translucent color (private)";
         frame.transPrivDepth.label = @"metalmc translucent depth (private)";
+
+        MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                                                                       width:(NSUInteger)width
+                                                                                      height:(NSUInteger)height
+                                                                                   mipmapped:NO];
+        sd.usage = MTLTextureUsageRenderTarget;
+        sd.storageMode = MTLStorageModeMemoryless;
+        id<MTLTexture> scratch = [frame.device newTextureWithDescriptor:sd];
+        if (scratch == nil) {
+            sd.storageMode = MTLStorageModePrivate;   // still never stored (DontCare), just backed by memory
+            scratch = [frame.device newTextureWithDescriptor:sd];
+        }
+        if (scratch == nil) {
+            mmc_throw(env, @"depth scratch texture creation failed");
+            return;
+        }
+        scratch.label = @"metalmc depth out scratch (final pass)";
+        frame.depthOutScratch = scratch;
 
         frame.depth = depth;
         frame.width = (NSUInteger)width;
@@ -746,6 +766,8 @@ static NSString *encodeWorld(MMCFrame *frame, MMCTarget *target, id<MTLRenderCom
 //             worldBeforeTranslucent (entities, ...) after the opaque terrain, the rest after the translucent
 //   worldStaging / stagingLength: vertex data of the captured immediate draws
 //   clearColor: 4 floats; alpha 1 when Metal draws the whole background (sky captured), else 0
+//   finalPass: nothing after this pass needs the world's depth in OpenGL (end of the level): depthOut is
+//             not written and the depth buffer not stored; only the color image is valid
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
 // Returns null on success or an error message.
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
@@ -754,7 +776,8 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
                                                          jobject worldDraws, jint worldCount,
                                                          jint worldBeforeTerrain, jint worldBeforeTranslucent,
                                                          jobject worldStaging, jint stagingLength,
-                                                         jfloatArray clearColor, jfloatArray timings) {
+                                                         jfloatArray clearColor, jboolean finalPass,
+                                                         jfloatArray timings) {
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
@@ -802,15 +825,18 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(clear[0], clear[1], clear[2], clear[3]);
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[1].texture = target.depthOut;
+        // A final pass (the whole world, nothing drawn by OpenGL after it needs the world's depth) keeps
+        // depth on-chip: no R32F IOSurface write, no depth buffer store. Otherwise depth goes to OpenGL
+        // (depthOut) and is kept for a separate translucent pass of this frame.
+        BOOL keepDepth = !finalPass;
+        pass.colorAttachments[1].texture = keepDepth ? target.depthOut : frame.depthOutScratch;
         pass.colorAttachments[1].loadAction = MTLLoadActionClear;
         pass.colorAttachments[1].clearColor = MTLClearColorMake(1.0, 0, 0, 0);  // "no terrain" = far plane
-        pass.colorAttachments[1].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[1].storeAction = keepDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
         pass.depthAttachment.texture = frame.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1.0;
-        // Kept for the translucent pass of this frame (private + compressed, so storing is cheap).
-        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.depthAttachment.storeAction = keepDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc terrain";

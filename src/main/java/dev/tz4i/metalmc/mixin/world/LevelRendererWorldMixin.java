@@ -2,7 +2,6 @@ package dev.tz4i.metalmc.mixin.world;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 
-import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.world.WorldCapture;
 
 import net.minecraft.client.Camera;
@@ -45,9 +44,8 @@ public abstract class LevelRendererWorldMixin {
 	@Inject(method = "renderLevel", at = @At("RETURN"))
 	private void metalmc$frameEnd(PoseStack poseStack, float partialTick, long finishNanos, boolean renderBlockOutline,
 			Camera camera, GameRenderer gameRenderer, LightTexture lightTexture, Matrix4f projection, CallbackInfo ci) {
-		// Normally Metal consumed the captures at the opaque pass; this drops leftovers of a frame that never got there.
+		// The pending Metal pass is drawn by GameRendererWorldMixin, after this method fully returned (so after
+		// other mods' end-of-level hooks, which may still draw).
 		WorldCapture.endSky();
-		MetalOverlay.flushOpaque("end of frame");
-		WorldCapture.reset();
 	}
 }

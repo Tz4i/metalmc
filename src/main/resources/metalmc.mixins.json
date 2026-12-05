@@ -16,6 +16,7 @@
 		"world.BufferUploaderMixin",
 		"world.DynamicTextureMixin",
 		"world.FontTextureMixin",
+		"world.GameRendererWorldMixin",
 		"world.RenderSystemAccessor",
 		"world.ShaderInstanceAccessor",
 		"world.FogRendererAccessor",
