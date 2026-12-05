@@ -127,6 +127,17 @@ static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.meta
 @property(atomic) float lastGpuMillis;
 @property(atomic) float lastTranslucentGpuMillis;
 @property(atomic, copy) NSString *lastAsyncError;
+// Early terrain (milestone 8.5): the opaque pass is started at Sodium's SOLID pass. Its parallel encoder holds
+// the sky (encoded on the render thread) and the opaque terrain (encoded on terrainQueue meanwhile); the
+// flush adds the rest and commits.
+@property(nonatomic, strong) dispatch_queue_t terrainQueue;
+@property(nonatomic, strong) dispatch_group_t terrainGroup;
+@property(nonatomic, strong) id<MTLCommandBuffer> pendingCommandBuffer;
+@property(nonatomic, strong) id<MTLParallelRenderCommandEncoder> pendingEncoder;
+@property(nonatomic, strong) NSArray *pendingRetained;   // vertex buffers the worker encodes from
+@property(nonatomic) jint pendingIndex;
+@property(nonatomic) uint64_t pendingBeginNanos;        // render-thread time spent in the begin call
+@property(atomic) float lastWorkerMillis;                // worker encode time of the last early pass
 @end
 
 @implementation MMCFrame
@@ -631,7 +642,8 @@ static id<MTLRenderPipelineState> pipelineForPass(MMCFrame *frame, uint32_t pass
 }
 
 // Shared encoder state for all terrain draws.
-static void setTerrainState(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc, const float *uniforms) {
+static void setTerrainStateWith(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const float *uniforms,
+                                id<MTLTexture> lightmap, id<MTLTexture> atlas) {
     [enc setDepthStencilState:frame.depthLessEqualWrite];
     // Back-face culling like Minecraft's terrain render types. Required, not just an optimisation:
     // plants (cross models) are made of coplanar front/back quad pairs that z-fight without it.
@@ -641,12 +653,17 @@ static void setTerrainState(MMCFrame *frame, MMCTarget *target, id<MTLRenderComm
     [enc setDepthBias:0 slopeScale:0 clamp:0];  // a captured world draw before may have set polygon offset
     [enc setVertexBytes:uniforms length:28 * sizeof(float) atIndex:1];
     [enc setFragmentBytes:uniforms length:28 * sizeof(float) atIndex:1];
-    [enc setVertexTexture:target.lightmap atIndex:0];
-    [enc setFragmentTexture:frame.blockAtlas atIndex:0];
+    [enc setVertexTexture:lightmap atIndex:0];
+    [enc setFragmentTexture:atlas atIndex:0];
+}
+
+static void setTerrainState(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc, const float *uniforms) {
+    setTerrainStateWith(frame, enc, uniforms, target.lightmap, frame.blockAtlas);
 }
 
 // Encodes the draw list, switching pipelines when the pass changes (draws are sorted by pass).
-static void encodeDraws(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount) {
+static void encodeDrawsWith(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount,
+                            id<MTLBuffer> quadIndices) {
     uint32_t currentPass = UINT32_MAX;
     for (jint i = 0; i < drawCount; i++) {
         const MMCDraw *d = &draws[i];
@@ -663,9 +680,13 @@ static void encodeDraws(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const 
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                         indexCount:(NSUInteger)d->quadCount * 6
                          indexType:MTLIndexTypeUInt32
-                       indexBuffer:frame.quadIndices
+                       indexBuffer:quadIndices
                  indexBufferOffset:0];
     }
+}
+
+static void encodeDraws(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount) {
+    encodeDrawsWith(frame, enc, draws, drawCount, frame.quadIndices);
 }
 
 // Common checks for the draw functions. Returns an error message or nil.
@@ -755,6 +776,211 @@ static NSString *encodeWorld(MMCFrame *frame, MMCTarget *target, id<MTLRenderCom
                                     encoder:enc];
 }
 
+// Reads the captured world draw records and copies their vertex data into a Metal buffer.
+static NSString *loadWorld(MMCFrame *frame, JNIEnv *env, jobject worldDraws, jint worldCount, jobject worldStaging,
+                           jint stagingLength, const MMCWorldDraw **outWorld, id<MTLBuffer> *outStaging) {
+    *outWorld = NULL;
+    *outStaging = nil;
+    if (worldCount <= 0) {
+        return nil;
+    }
+    const MMCWorldDraw *world = (*env)->GetDirectBufferAddress(env, worldDraws);
+    jlong worldCapacity = (*env)->GetDirectBufferCapacity(env, worldDraws);
+    if (world == NULL || worldCapacity < (jlong)worldCount * (jlong)sizeof(MMCWorldDraw)) {
+        return @"world draw buffer too small or not direct";
+    }
+    NSUInteger worldQuads = 0;
+    for (jint i = 0; i < worldCount; i++) {
+        if (world[i].mode == MMC_WORLD_QUADS) {
+            worldQuads = MAX(worldQuads, (NSUInteger)world[i].vertexCount / 4);
+        }
+    }
+    if (![frame ensureQuadIndices:worldQuads]) {
+        return @"could not allocate quad indices for world draws";
+    }
+    if (stagingLength > 0) {
+        const void *bytes = (*env)->GetDirectBufferAddress(env, worldStaging);
+        if (bytes == NULL || (*env)->GetDirectBufferCapacity(env, worldStaging) < stagingLength) {
+            return @"world staging buffer too small or not direct";
+        }
+        *outStaging = [frame.device newBufferWithBytes:bytes length:(NSUInteger)stagingLength
+                                               options:MTLResourceStorageModeShared];
+    }
+    *outWorld = world;
+    return nil;
+}
+
+// Drops an early pass that was never flushed (interrupted frame): waits for the worker, ends the encoders,
+// and releases the command buffer without committing it.
+static void abandonEarly(MMCFrame *frame) {
+    if (frame.pendingEncoder == nil) {
+        return;
+    }
+    dispatch_group_wait(frame.terrainGroup, DISPATCH_TIME_FOREVER);
+    [frame.pendingEncoder endEncoding];
+    frame.pendingEncoder = nil;
+    frame.pendingCommandBuffer = nil;
+    frame.pendingRetained = nil;
+}
+
+// Starts the opaque pass at Sodium's SOLID pass (milestone 8.5): encodes the sky now (render thread) and the
+// opaque terrain on a worker thread, while Minecraft goes on with entities etc. nativeFrameDrawTerrain then
+// waits for the worker, adds the world draws captured since and the translucent terrain, and commits.
+// Whether depth is stored (separate translucent pass / mid-frame flush) or not (final pass) is decided then.
+//   drawList: the opaqueDrawCount solid/cutout draws (copied; the Java buffer may change afterwards)
+//   worldDraws / worldBeforeTerrain / worldStaging / stagingLength: the sky draws captured so far
+//   clearColor: as for nativeFrameDrawTerrain
+// Returns null on success or an error message.
+JNIEXPORT jstring JNICALL JNI_FN(nativeFrameBeginTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
+                                                          jfloatArray uniforms, jobject drawList, jint opaqueDrawCount,
+                                                          jobject worldDraws, jint worldBeforeTerrain,
+                                                          jobject worldStaging, jint stagingLength,
+                                                          jfloatArray clearColor) {
+    @autoreleasepool {
+        uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        abandonEarly(frame);
+        const MMCDraw *draws = NULL;
+        NSString *problem = validateDraw(frame, index, env, drawList, opaqueDrawCount, &draws);
+        if (problem != nil) {
+            return mmc_jstring(env, problem);
+        }
+        const MMCWorldDraw *world = NULL;
+        id<MTLBuffer> staging = nil;
+        problem = loadWorld(frame, env, worldDraws, worldBeforeTerrain, worldStaging, stagingLength, &world, &staging);
+        if (problem != nil) {
+            return mmc_jstring(env, problem);
+        }
+        MMCTarget *target = frame.targets[index];
+        float clear[4];
+        (*env)->GetFloatArrayRegion(env, clearColor, 0, 4, clear);
+        NSMutableData *uniformData = [NSMutableData dataWithLength:28 * sizeof(float)];
+        (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, uniformData.mutableBytes);
+        jint opaque = MAX(0, opaqueDrawCount);
+        NSData *drawData = [NSData dataWithBytes:draws length:(NSUInteger)opaque * sizeof(MMCDraw)];
+        // Keep the vertex buffers alive until the worker has encoded them (the command buffer retains them
+        // from then on); Java may release a section's buffer meanwhile.
+        NSMutableArray *retained = [NSMutableArray array];
+        uint64_t previous = 0;
+        for (jint i = 0; i < opaque; i++) {
+            if (draws[i].buffer != 0 && draws[i].buffer != previous) {
+                previous = draws[i].buffer;
+                [retained addObject:(__bridge id)(void *)(uintptr_t)previous];
+            }
+        }
+
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target.color;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(clear[0], clear[1], clear[2], clear[3]);
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[1].texture = target.depthOut;
+        pass.colorAttachments[1].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[1].clearColor = MTLClearColorMake(1.0, 0, 0, 0);
+        pass.colorAttachments[1].storeAction = MTLStoreActionUnknown;   // set at the flush
+        pass.depthAttachment.texture = frame.depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = 1.0;
+        pass.depthAttachment.storeAction = MTLStoreActionUnknown;
+
+        id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
+        cb.label = @"metalmc world";
+        encodeAtlasUpdates(frame, cb);
+        id<MTLParallelRenderCommandEncoder> parallel = [cb parallelRenderCommandEncoderWithDescriptor:pass];
+        // Sub-encoders run in creation order: sky, terrain, then the flush's rest.
+        id<MTLRenderCommandEncoder> sky = [parallel renderCommandEncoder];
+        NSString *worldError = encodeWorld(frame, target, sky, world, 0, MAX(0, worldBeforeTerrain), staging);
+        [sky endEncoding];
+        if (worldError != nil) {
+            [parallel endEncoding];
+            return mmc_jstring(env, worldError);
+        }
+        id<MTLRenderCommandEncoder> terrain = [parallel renderCommandEncoder];
+
+        if (frame.terrainQueue == nil) {
+            dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                                                QOS_CLASS_USER_INTERACTIVE, 0);
+            frame.terrainQueue = dispatch_queue_create("metalmc.terrain", attr);
+            frame.terrainGroup = dispatch_group_create();
+        }
+        id<MTLTexture> lightmap = target.lightmap;
+        id<MTLTexture> atlas = frame.blockAtlas;
+        id<MTLBuffer> quadIndices = frame.quadIndices;   // validateDraw sized it for these draws
+        dispatch_group_async(frame.terrainGroup, frame.terrainQueue, ^{
+            uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            setTerrainStateWith(frame, terrain, uniformData.bytes, lightmap, atlas);
+            encodeDrawsWith(frame, terrain, drawData.bytes, opaque, quadIndices);
+            [terrain endEncoding];
+            frame.lastWorkerMillis = (float)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0) / 1.0e6);
+        });
+        frame.pendingCommandBuffer = cb;
+        frame.pendingEncoder = parallel;
+        frame.pendingRetained = retained;
+        frame.pendingIndex = index;
+        frame.pendingBeginNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tStart;
+        return NULL;
+    }
+}
+
+// The flush of an early pass: same parameters as nativeFrameDrawTerrain (uniforms and clearColor were given
+// to nativeFrameBeginTerrain; world draws before worldBeforeTerrain are already encoded).
+static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMode, jfloatArray uniforms,
+                           jobject drawList, jint drawCount,
+                           jint opaqueDrawCount, jobject worldDraws, jint worldCount, jint worldBeforeTerrain,
+                           jint worldBeforeTranslucent, jobject worldStaging, jint stagingLength, jboolean finalPass,
+                           jfloatArray timings, uint64_t tStart) {
+    uint64_t tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    dispatch_group_wait(frame.terrainGroup, DISPATCH_TIME_FOREVER);
+    uint64_t waitedWorker = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait;
+    id<MTLCommandBuffer> cb = frame.pendingCommandBuffer;
+    id<MTLParallelRenderCommandEncoder> parallel = frame.pendingEncoder;
+    uint64_t beginNanos = frame.pendingBeginNanos;
+    frame.pendingCommandBuffer = nil;
+    frame.pendingEncoder = nil;
+    frame.pendingRetained = nil;
+
+    const MMCDraw *draws = NULL;
+    NSString *problem = validateDraw(frame, index, env, drawList, drawCount, &draws);
+    const MMCWorldDraw *world = NULL;
+    id<MTLBuffer> staging = nil;
+    if (problem == nil) {
+        problem = loadWorld(frame, env, worldDraws, worldCount, worldStaging, stagingLength, &world, &staging);
+    }
+    if (problem == nil) {
+        MMCTarget *target = frame.targets[index];
+        jint before = MAX(0, MIN(worldBeforeTerrain, worldCount));
+        jint beforeTrans = MAX(before, MIN(worldBeforeTranslucent, worldCount));
+        jint opaque = MAX(0, MIN(opaqueDrawCount, drawCount));
+        id<MTLRenderCommandEncoder> enc = [parallel renderCommandEncoder];
+        problem = encodeWorld(frame, target, enc, world, before, beforeTrans, staging);
+        if (problem == nil && drawCount > opaque) {
+            // Same uniforms as the opaque terrain: the camera is captured again at TRANSLUCENT but unchanged.
+            float frameUniforms[28];
+            (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
+            setTerrainState(frame, target, enc, frameUniforms);
+            encodeDraws(frame, enc, draws + opaque, drawCount - opaque);
+        }
+        if (problem == nil) {
+            problem = encodeWorld(frame, target, enc, world, beforeTrans, worldCount, staging);
+        }
+        [enc endEncoding];
+    }
+    MTLStoreAction store = finalPass ? MTLStoreActionDontCare : MTLStoreActionStore;
+    [parallel setColorStoreAction:store atIndex:1];
+    [parallel setDepthStoreAction:store];
+    [parallel endEncoding];
+    if (problem != nil) {
+        return mmc_jstring(env, problem);
+    }
+    // Report render-thread time only: the begin call plus this one, minus waiting for the worker.
+    NSString *error = commitAndWait(frame, cb, syncMode, NO, tStart - beginNanos + waitedWorker, env, timings);
+    if ((*env)->GetArrayLength(env, timings) >= 5) {
+        float extra[2] = { frame.lastWorkerMillis, (float)(waitedWorker / 1.0e6) };
+        (*env)->SetFloatArrayRegion(env, timings, 3, 2, extra);
+    }
+    return error != nil ? mmc_jstring(env, error) : NULL;
+}
+
 // Draws the opaque world into target `index` and waits according to `syncMode` (see top of file):
 // first the captured world draws (milestone 8: the sky) in OpenGL's order, then the terrain.
 //   uniforms: 28 floats = FrameUniforms in terrain.metal (view-projection column-major with
@@ -781,6 +1007,14 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
+        if (frame.pendingEncoder != nil) {
+            if (frame.pendingIndex == index) {
+                return finishEarly(env, frame, index, syncMode, uniforms, drawList, drawCount, opaqueDrawCount,
+                                   worldDraws, worldCount, worldBeforeTerrain, worldBeforeTranslucent, worldStaging,
+                                   stagingLength, finalPass, timings, tStart);
+            }
+            abandonEarly(frame);
+        }
         const MMCDraw *draws = NULL;
         NSString *problem = validateDraw(frame, index, env, drawList, drawCount, &draws);
         if (problem != nil) {

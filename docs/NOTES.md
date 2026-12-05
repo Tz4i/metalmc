@@ -376,6 +376,27 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   Same lake spot, user-verified looks (hand, outline): Metal 288 FPS / 3.45 ms (gpu 2.23, enc 0.36, wait 0.19,
   comp 0.04) vs OpenGL 341 FPS / 2.92 ms = ~84% (before: 268 vs 330, ~81%). Metal p99 8.1 ms vs GL 8.0 ms.
 
+- 8.5 profiling + early terrain encoding (2026-12-05):
+  - Tried "deferred" sync (wait for Metal's scheduling only right before the buffer swap): the wait disappeared
+    from the HUD but FPS didn't change (wait 0.21 -> 0.00, 284 vs 279 FPS). Removed again. The OpenGL driver
+    seems to pay for the Metal->GL hand-off itself (see blitToScreen below).
+  - HUD now shows `swap` (time in RenderSystem.flipFrame) and `cpu` (frame - swap). Swap is the same in both
+    modes (0.47 vs 0.42 ms): the frame is CPU-bound, not GPU-bound.
+  - JFR profile of the render thread (jcmd JFR.start, 1 ms sampling, scripts were in the session scratchpad),
+    per frame Metal vs OpenGL: nativeFrameDrawTerrain +0.36 ms (Sodium's own GL terrain submission costs 0.31 ms
+    in OpenGL mode), RenderTarget.blitToScreen (glBlitFramebuffer) 0.58 vs 0.35 ms (+0.23), swap +0.08,
+    MetalTerrain.prepare 0.07. Captured draws already skip the GL upload (BufferUploader cancelled at HEAD).
+  - Early terrain: `nativeFrameBeginTerrain` at Sodium's SOLID pass opens a MTLParallelRenderCommandEncoder:
+    sub-encoder 1 = sky (render thread, right away), sub-encoder 2 = opaque terrain (encoded on a GCD worker
+    queue from a copy of the draw list; vertex buffers retained until encoded), sub-encoder 3 = the rest at the
+    flush (world draws since, merged translucent terrain). Store actions of depthOut/depth are Unknown and set at
+    the flush (DontCare for the final pass). Key U toggles it (also -Dmetalmc.earlyTerrain=false). ABI 21.
+    Result (same spot, dusk, no rain): worker 0.22 ms off-thread, flush waits 0.01 ms for it; render-thread enc
+    0.37 -> 0.26; frame 3.19 -> 3.06 ms (~4%). OpenGL 2.62 ms (but the sky had turned to day by then):
+    Metal ~86% of Sodium. Metal p99 6.5-6.7 ms vs OpenGL 7.6 ms.
+  - Remaining CPU gap ~0.45 ms: Metal->GL hand-off (wait 0.22 + extra blitToScreen ~0.2), enc 0.26 (begin:
+    draw-list copy + sky + atlas updates; flush: ~330 translucent draws + world draws + commit), comp 0.04.
+
 ## Next step
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).

@@ -10,6 +10,11 @@ public final class FrameTimings {
 	static float prep;
 	static float sync;
 	static float encode;
+	/** Render-thread time of starting the pass early (sky encode, draw list copy); also part of encode. */
+	static float begin;
+	/** Worker-thread terrain encode time, and how long the flush had to wait for the worker. */
+	static float worker;
+	static float workerWait;
 	static float waitGpu;
 	static float composite;
 	static float gpu;
@@ -30,7 +35,8 @@ public final class FrameTimings {
 
 	/** CPU-side costs of the Metal terrain path, then the GPU's own execution time. */
 	public static String shortLine() {
-		return String.format("cpu ms: prep %.2f sync %.2f enc %.2f wait %.2f comp %.2f trans %.2f | gpu %.2f + %.2f",
-				prep, sync, encode, waitGpu, composite, translucent, gpu, translucentGpu);
+		return String.format("cpu ms: prep %.2f sync %.2f enc %.2f wait %.2f comp %.2f trans %.2f | gpu %.2f + %.2f"
+				+ " | worker %.2f (waited %.2f)",
+				prep, sync, encode, waitGpu, composite, translucent, gpu, translucentGpu, worker, workerWait);
 	}
 }

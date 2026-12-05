@@ -85,6 +85,9 @@ public class MetalMC implements ClientModInitializer {
 			KeyMapping debugKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.cycle_debug", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_L, "key.categories.metalmc"));
 
+			KeyMapping earlyKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.toggle_early", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_U, "key.categories.metalmc"));
+
 			ClientTickEvents.END_CLIENT_TICK.register(client -> {
 				MetalOverlay.tick(client);
 				while (toggleKey.consumeClick()) {
@@ -101,6 +104,11 @@ public class MetalMC implements ClientModInitializer {
 				while (censusKey.consumeClick()) {
 					DrawCensus.start();
 					client.gui.setOverlayMessage(Component.literal("MetalMC: recording draw census (see log)"), false);
+				}
+				while (earlyKey.consumeClick()) {
+					boolean early = MetalOverlay.toggleEarlyTerrain();
+					client.gui.setOverlayMessage(Component.literal("MetalMC terrain encoding: "
+							+ (early ? "worker thread (early)" : "render thread (at flush)")), false);
 				}
 				while (syncKey.consumeClick()) {
 					MetalOverlay.SyncMode sync = MetalOverlay.toggleSyncMode();

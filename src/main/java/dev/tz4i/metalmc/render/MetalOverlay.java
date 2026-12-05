@@ -59,7 +59,7 @@ public final class MetalOverlay {
 	private static int animatedRegionsThisSecond;
 	private static int animatedRegionsPerSecond;
 	private static long animatedSecondStart;
-	private static final float[] NATIVE_TIMINGS = new float[3];
+	private static final float[] NATIVE_TIMINGS = new float[5];
 	private static final float[] CLEAR = new float[4];
 	private static int lastWorldDrawCount;
 
@@ -208,6 +208,31 @@ public final class MetalOverlay {
 		}
 		pendingOpaque = true;
 		WorldCapture.beginWorld();
+		earlyBegun = false;
+		if (earlyTerrain) {
+			// Milestone 8.5: start the pass now; a worker thread encodes the terrain while Minecraft goes on.
+			try {
+				long t2 = System.nanoTime();
+				passOwnsBackground = WorldCapture.ownsBackground();
+				fillClear(passOwnsBackground);
+				String error = MetalNative.nativeFrameBeginTerrain(frame, targetIndex, MetalTerrain.uniforms(),
+						MetalTerrain.drawList(), MetalTerrain.opaqueDrawCount(), WorldCapture.draws(),
+						WorldCapture.beforeTerrain(), WorldCapture.staging(), WorldCapture.stagingLength(), CLEAR);
+				if (error != null) {
+					throw new IllegalStateException(error);
+				}
+				earlyBegun = true;
+				FrameTimings.begin = FrameTimings.smooth(FrameTimings.begin, FrameTimings.millisSince(t2));
+			} catch (Throwable t) {
+				failed = true;
+				pendingOpaque = false;
+				lastDrawCount = 0;
+				WorldCapture.reset();
+				MetalMC.LOGGER.error("Metal terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
+				requestOpenGlMeshes();
+				return false;
+			}
+		}
 		if (Minecraft.useShaderTransparency()) {
 			// Fabulous graphics copies the main depth buffer around with blits we don't watch: no waiting.
 			flushOpaque("fabulous graphics");
@@ -245,6 +270,34 @@ public final class MetalOverlay {
 		flushOpaque("end of frame", FINAL_PASS_ENABLED);
 	}
 
+	/** -Dmetalmc.earlyTerrain=false encodes the whole pass at the flush on the render thread (for comparison). */
+	private static boolean earlyTerrain = !"false".equals(System.getProperty("metalmc.earlyTerrain"));
+
+	/** Toggled with U for comparison. Takes effect at the next frame's SOLID pass. */
+	public static boolean toggleEarlyTerrain() {
+		earlyTerrain = !earlyTerrain;
+		return earlyTerrain;
+	}
+
+	public static boolean earlyTerrain() {
+		return earlyTerrain;
+	}
+	/** This frame's pass was started by nativeFrameBeginTerrain (with this background decision). */
+	private static boolean earlyBegun;
+	private static boolean passOwnsBackground;
+
+	/** Clear color of the Metal pass: Minecraft's fog color if Metal draws the whole background, else transparent. */
+	private static void fillClear(boolean ownsBackground) {
+		if (ownsBackground) {
+			CLEAR[0] = FogRendererAccessor.metalmc$getFogRed();
+			CLEAR[1] = FogRendererAccessor.metalmc$getFogGreen();
+			CLEAR[2] = FogRendererAccessor.metalmc$getFogBlue();
+			CLEAR[3] = 1.0f;
+		} else {
+			CLEAR[0] = CLEAR[1] = CLEAR[2] = CLEAR[3] = 0.0f;
+		}
+	}
+
 	/** -Dmetalmc.finalPass=false keeps sending depth to OpenGL at the end of the frame (for comparison). */
 	private static final boolean FINAL_PASS_ENABLED = !"false".equals(System.getProperty("metalmc.finalPass"));
 
@@ -258,15 +311,12 @@ public final class MetalOverlay {
 		try {
 			// Milestone 8: captured world draws (the sky) go first; if the whole sky was captured, Metal starts
 			// from Minecraft's own clear color (the fog color) and replaces OpenGL's background.
-			boolean ownsBackground = WorldCapture.ownsBackground();
-			if (ownsBackground) {
-				CLEAR[0] = FogRendererAccessor.metalmc$getFogRed();
-				CLEAR[1] = FogRendererAccessor.metalmc$getFogGreen();
-				CLEAR[2] = FogRendererAccessor.metalmc$getFogBlue();
-				CLEAR[3] = 1.0f;
-			} else {
-				CLEAR[0] = CLEAR[1] = CLEAR[2] = CLEAR[3] = 0.0f;
-			}
+			// An early-begun pass was cleared at the SOLID pass: keep that decision.
+			boolean ownsBackground = earlyBegun ? passOwnsBackground : WorldCapture.ownsBackground();
+			fillClear(ownsBackground);
+			boolean early = earlyBegun;
+			earlyBegun = false;
+			NATIVE_TIMINGS[3] = NATIVE_TIMINGS[4] = 0.0f;
 			lastWorldDrawCount = WorldCapture.drawCount();
 			String error = MetalNative.nativeFrameDrawTerrain(frame, targetIndex, syncMode.nativeValue,
 					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(),
@@ -282,6 +332,8 @@ public final class MetalOverlay {
 			FrameTimings.encode = FrameTimings.smooth(FrameTimings.encode, NATIVE_TIMINGS[0]);
 			FrameTimings.waitGpu = FrameTimings.smooth(FrameTimings.waitGpu, NATIVE_TIMINGS[1]);
 			FrameTimings.gpu = FrameTimings.smooth(FrameTimings.gpu, NATIVE_TIMINGS[2]);
+			FrameTimings.worker = FrameTimings.smooth(FrameTimings.worker, early ? NATIVE_TIMINGS[3] : 0.0f);
+			FrameTimings.workerWait = FrameTimings.smooth(FrameTimings.workerWait, early ? NATIVE_TIMINGS[4] : 0.0f);
 			lastDrawCount = MetalTerrain.opaqueDrawCount();
 			lastSectionCount = MetalTerrain.sectionCount();
 			lastQuadCount = MetalTerrain.quadCount() - (translucentMerged ? lastTranslucentQuadCount : 0);

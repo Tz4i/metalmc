@@ -37,7 +37,21 @@ public final class StatsHud {
 	private static long lastPercentileNanos;
 	private static float p99Millis;
 
+	private static long swapStartNanos;
+	private static float swapMillis;
+
 	private StatsHud() {
+	}
+
+	/** Buffer swap timing (RenderSystem.flipFrame), measured in both Metal and OpenGL mode. */
+	public static void swapBegin() {
+		swapStartNanos = System.nanoTime();
+	}
+
+	public static void swapEnd() {
+		if (swapStartNanos != 0) {
+			swapMillis = FrameTimings.smooth(swapMillis, (System.nanoTime() - swapStartNanos) / 1.0e6f);
+		}
 	}
 
 	public static boolean toggle() {
@@ -69,13 +83,15 @@ public final class StatsHud {
 
 		boolean metal = MetalOverlay.mode() == MetalOverlay.Mode.METAL && !MetalOverlay.hasFailed();
 		String[] lines = {
-				String.format("FPS %d | frame %.2f ms", mc.getFps(), frameMillis),
+				String.format("FPS %d | frame %.2f ms | swap %.2f ms | cpu %.2f ms", mc.getFps(), frameMillis, swapMillis,
+						Math.max(0.0f, frameMillis - swapMillis)),
 				String.format("last %d frames: worst %.1f ms | p99 %.1f ms", historyCount, worst(), p99Millis),
 				metal
-						? String.format("Terrain: Metal | %d sections / %d + %d draws | anim %d/s | sync: %s",
+						? String.format("Terrain: Metal | %d sections / %d + %d draws | anim %d/s | sync: %s | enc (U): %s",
 								MetalOverlay.lastSectionCount(), MetalOverlay.lastDrawCount(),
 								MetalOverlay.lastTranslucentDrawCount(),
-								MetalOverlay.animatedRegionsPerSecond(), MetalOverlay.syncMode().label())
+								MetalOverlay.animatedRegionsPerSecond(), MetalOverlay.syncMode().label(),
+								MetalOverlay.earlyTerrain() ? "worker" : "render thread")
 						: "Terrain: " + (MetalOverlay.hasFailed() ? "OpenGL (Metal FAILED, see log)" : MetalOverlay.mode().label()),
 				metal ? FrameTimings.shortLine() : "",
 				metal ? String.format("triangles %.2fM | translucent %s | debug (L): %s",

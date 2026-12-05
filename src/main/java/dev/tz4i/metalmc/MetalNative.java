@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 20;
+	public static final int ABI_VERSION = 21;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -103,7 +103,8 @@ public final class MetalNative {
 	 *
 	 * @param uniforms 28 floats = FrameUniforms in terrain.metal (view-projection, texCoordShrink, fog)
 	 * @param drawList direct, native-order buffer of {@code drawCount} 32-byte entries (see MetalTerrain)
-	 * @param timings  out: 3 floats in ms: CPU encode+commit, CPU wait, GPU execution time (latest known)
+	 * @param timings  out: 3 floats in ms: CPU encode+commit, CPU wait, GPU execution time (latest known);
+	 *                 if it has 5 and the pass was begun early: also worker encode time, render-thread wait for it
 	 */
 	public static native String nativeFrameDrawTerrain(long frame, int index, int syncMode, float[] uniforms,
 			java.nio.ByteBuffer drawList, int drawCount, int opaqueDrawCount, java.nio.ByteBuffer worldDraws, int worldCount,
@@ -120,6 +121,17 @@ public final class MetalNative {
 	 * tiles that received translucent pixels are copied into transColor/transDepth; tileMask marks them.
 	 * Draws must be pass 2, ordered far to near.
 	 */
+	/**
+	 * Starts the opaque pass at Sodium's SOLID pass (milestone 8.5): the sky draws captured so far are encoded
+	 * now and the {@code opaqueDrawCount} terrain draws on a worker thread. The next
+	 * {@link #nativeFrameDrawTerrain} call for the same target finishes and commits it.
+	 * @return null on success, else an error message
+	 */
+	public static native String nativeFrameBeginTerrain(long frame, int index, float[] uniforms,
+			java.nio.ByteBuffer drawList, int opaqueDrawCount, java.nio.ByteBuffer worldDraws, int worldBeforeTerrain,
+			java.nio.ByteBuffer worldStaging,
+			int stagingLength, float[] clearColor);
+
 	public static native String nativeFrameDrawTranslucent(long frame, int index, int syncMode, float[] uniforms,
 			java.nio.ByteBuffer drawList, int drawCount, int rectX, int rectY, int rectW, int rectH, float[] timings);
 }

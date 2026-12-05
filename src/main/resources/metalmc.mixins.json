@@ -18,6 +18,7 @@
 		"world.FontTextureMixin",
 		"world.GameRendererWorldMixin",
 		"world.RenderSystemAccessor",
+		"world.RenderSystemSwapMixin",
 		"world.ShaderInstanceAccessor",
 		"world.FogRendererAccessor",
 		"world.LevelRendererSkyInvoker",
