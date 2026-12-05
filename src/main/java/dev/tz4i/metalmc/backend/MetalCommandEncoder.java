@@ -30,7 +30,6 @@ import org.lwjgl.system.MemoryUtil;
 final class MetalCommandEncoder implements CommandEncoderBackend {
 	private final long handle;
 	private final MetalTransientMemory transientMemory;
-	private boolean warnedRegionClear;
 
 	MetalCommandEncoder(MetalDevice device) {
 		this.handle = MetalNative.nativeEncoderCreate(device.backend());
@@ -112,11 +111,8 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 		boolean whole = regionX == 0 && regionY == 0 && regionWidth >= colorTexture.getWidth(mipLevel)
 				&& regionHeight >= colorTexture.getHeight(mipLevel);
 		if (!whole) {
-			// TODO(26.3): partial clears need a scissored draw.
-			if (!warnedRegionClear) {
-				warnedRegionClear = true;
-				MetalMC.LOGGER.warn("Metal backend: partial clears are not supported yet (skipped)");
-			}
+			MetalNative.nativeEncoderClearRegion(handle, ((MetalTexture) colorTexture).handle(), clearColor.x(), clearColor.y(), clearColor.z(),
+					clearColor.w(), ((MetalTexture) depthTexture).handle(), clearDepth, regionX, regionY, regionWidth, regionHeight, mipLevel);
 			return;
 		}
 		MetalNative.nativeEncoderClear(handle, ((MetalTexture) colorTexture).handle(), clearColor.x(), clearColor.y(), clearColor.z(),

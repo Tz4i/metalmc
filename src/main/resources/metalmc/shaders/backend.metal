@@ -22,3 +22,21 @@ fragment float4 present_fragment(PresentVertexOut in [[stage_in]], texture2d<flo
                                  sampler s [[sampler(0)]]) {
     return float4(source.sample(s, in.uv).rgb, 1.0);
 }
+
+// Partial clears: a fullscreen triangle, limited to the region by viewport and scissor, writing the clear color
+// and (through the vertex z) the clear depth.
+struct ClearParams {
+    float4 color;
+    float depth;
+};
+
+vertex float4 clear_vertex(uint vid [[vertex_id]], constant ClearParams &p [[buffer(0)]]) {
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    return float4(uv * 2.0 - 1.0, p.depth, 1.0);
+}
+
+fragment float4 clear_fragment(constant ClearParams &p [[buffer(0)]]) {
+    return p.color;
+}
+
+// Depth-only clears have no color target, so no fragment function.

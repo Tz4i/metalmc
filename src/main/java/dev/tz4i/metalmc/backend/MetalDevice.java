@@ -54,7 +54,9 @@ public final class MetalDevice implements GpuDeviceBackend {
 		String macos = match(nativeInfo, "macOS=([\\w.]+)", "?");
 		long maxBuffer = Long.parseLong(match(nativeInfo, "maxBuffer=(\\d+) MiB", "1024")) * 1024L * 1024L;
 		DeviceLimits limits = new DeviceLimits(16, 256, 16384, maxBuffer, 1 << 20, 8, 1 << 20);
-		DeviceFeatures features = new DeviceFeatures(true, false, false, false, false, true, true, true);
+		// (wireframe, shaderDrawParameters, multiDrawDirectInterleaved, multiDrawDirectSeparate, multiDrawIndirect,
+		//  drawIndirect, nonZeroFirstInstance, persistentMapping). Multi-draws are loops on the native side for now.
+		DeviceFeatures features = new DeviceFeatures(true, false, false, true, true, true, true, true);
 		HintsAndWorkarounds hints = new HintsAndWorkarounds(false, false, false, false);
 		return new DeviceInfo(name, "Apple", "Metal, GPU family " + family + ", macOS " + macos, true, "Metal (MetalMC)",
 				1.0f, limits, features, Set.of(), hints, DeviceType.INTEGRATED);

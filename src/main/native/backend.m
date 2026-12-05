@@ -44,6 +44,10 @@ static void logOnce(NSString *key, NSString *message) {
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) id<MTLRenderPipelineState> presentPipeline;   // texture -> BGRA8 drawable
 @property(nonatomic, strong) id<MTLSamplerState> presentSampler;
+@property(nonatomic, strong) id<MTLBuffer> fanIndices;   // 0,1,2, 0,2,3, ... (uint32), grown as needed
+@property(nonatomic, strong) id<MTLLibrary> library;     // backend.metal
+@property(nonatomic, strong) NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *clearPipelines;
+@property(nonatomic, strong) id<MTLDepthStencilState> clearDepthState;   // always pass, write
 @end
 
 @implementation MMCBackend
@@ -73,6 +77,12 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeBackendCreate(JN
             if (!library) {
                 failure = [NSString stringWithFormat:@"backend.metal: %@", err.localizedDescription];
             } else {
+                backend.library = library;
+                backend.clearPipelines = [NSMutableDictionary dictionary];
+                MTLDepthStencilDescriptor *dsd = [MTLDepthStencilDescriptor new];
+                dsd.depthCompareFunction = MTLCompareFunctionAlways;
+                dsd.depthWriteEnabled = YES;
+                backend.clearDepthState = [device newDepthStencilStateWithDescriptor:dsd];
                 MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
                 desc.label = @"MetalMC present";
                 desc.vertexFunction = [library newFunctionWithName:@"present_vertex"];
@@ -257,6 +267,7 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
     MTLPrimitiveType primitive;
     MTLIndexType indexType;
     NSUInteger indexSize;
+    BOOL fan;   // TRIANGLE_FAN pipeline: Metal has no fans, draws go through MMCBackend.fanIndices
 }
 @property(nonatomic, strong) MMCBackend *backend;
 @property(nonatomic, strong) id<MTLCommandBuffer> commandBuffer;
@@ -517,6 +528,73 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderClear(JNIE
     }
 }
 
+static id<MTLRenderPipelineState> clearPipelineFor(MMCBackend *backend, MTLPixelFormat color, MTLPixelFormat depth) {
+    NSString *key = [NSString stringWithFormat:@"%lu,%lu", (unsigned long)color, (unsigned long)depth];
+    id<MTLRenderPipelineState> state = backend.clearPipelines[key];
+    if (state) {
+        return state;
+    }
+    MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+    desc.label = @"MetalMC partial clear";
+    desc.vertexFunction = [backend.library newFunctionWithName:@"clear_vertex"];
+    if (color != MTLPixelFormatInvalid) {
+        desc.fragmentFunction = [backend.library newFunctionWithName:@"clear_fragment"];
+        desc.colorAttachments[0].pixelFormat = color;
+    }
+    if (hasDepth(depth)) {
+        desc.depthAttachmentPixelFormat = depth;
+    }
+    if (hasStencil(depth)) {
+        desc.stencilAttachmentPixelFormat = depth;
+    }
+    NSError *err = nil;
+    state = [backend.device newRenderPipelineStateWithDescriptor:desc error:&err];
+    if (!state) {
+        logOnce(key, [NSString stringWithFormat:@"partial clear pipeline (%@): %@", key, err.localizedDescription]);
+        return nil;
+    }
+    backend.clearPipelines[key] = state;
+    return state;
+}
+
+// Clears a region of a color and/or depth texture (0 = skip) at one mip level.
+JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderClearRegion(JNIEnv *env, jclass cls, jlong encoderPtr, jlong color,
+                                                                                 jfloat r, jfloat g, jfloat b, jfloat a, jlong depth,
+                                                                                 jdouble clearDepth, jint x, jint y, jint width,
+                                                                                 jint height, jint mip) {
+    @autoreleasepool {
+        MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+        id<MTLTexture> colorTex = color ? FROM_JAVA(id<MTLTexture>, color) : nil;
+        id<MTLTexture> depthTex = depth ? FROM_JAVA(id<MTLTexture>, depth) : nil;
+        id<MTLRenderPipelineState> state = clearPipelineFor(encoder.backend, colorTex ? colorTex.pixelFormat : MTLPixelFormatInvalid,
+                                                            depthTex ? depthTex.pixelFormat : MTLPixelFormatInvalid);
+        if (!state || width <= 0 || height <= 0) {
+            return;
+        }
+        jfloat load[4] = {NAN, 0, 0, 0};
+        if (!beginPass(encoder, @"partial clear", &color, color ? 1 : 0, load, depth, NAN, mip)) {
+            return;
+        }
+        id<MTLRenderCommandEncoder> enc = encoder.render;
+        [enc setRenderPipelineState:state];
+        if (depthTex) {
+            [enc setDepthStencilState:encoder.backend.clearDepthState];
+        }
+        [enc setViewport:(MTLViewport){x, y, width, height, 0.0, 1.0}];
+        [enc setScissorRect:(MTLScissorRect){(NSUInteger)x, (NSUInteger)y, (NSUInteger)width, (NSUInteger)height}];
+        struct {
+            float color[4];
+            float depth;
+            float pad[3];
+        } params = {{r, g, b, a}, (float)clearDepth, {0, 0, 0}};
+        [enc setVertexBytes:&params length:sizeof(params) atIndex:0];
+        [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+        encoder.render = nil;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Fences: complete when the command buffer that was current at creation has finished on the GPU
 // ---------------------------------------------------------------------------------------------------------------
@@ -751,7 +829,7 @@ static MTLPrimitiveType primitiveFor(int topology) {
         case 2: return MTLPrimitiveTypeLineStrip;     // DEBUG_LINE_STRIP
         case 3: return MTLPrimitiveTypePoint;         // POINTS
         case 5: return MTLPrimitiveTypeTriangleStrip; // TRIANGLE_STRIP
-        default: return MTLPrimitiveTypeTriangle;     // LINES, TRIANGLES, TRIANGLE_FAN (TODO), QUADS
+        default: return MTLPrimitiveTypeTriangle;     // LINES, TRIANGLES, QUADS; TRIANGLE_FAN via fan indices
     }
 }
 
@@ -760,6 +838,7 @@ static MTLPrimitiveType primitiveFor(int topology) {
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *variants;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;        // nil: no depth test, no depth write
 @property(nonatomic) MTLPrimitiveType primitive;
+@property(nonatomic) BOOL fan;
 @property(nonatomic) MTLCullMode cull;
 @property(nonatomic) MTLTriangleFillMode fill;
 @property(nonatomic) float biasScale;
@@ -897,6 +976,7 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePipelineCreate(
             pipeline.depthState = [backend.device newDepthStencilStateWithDescriptor:dsd];
         }
         pipeline.primitive = primitiveFor(topology);
+        pipeline.fan = topology == 6;   // PrimitiveTopology.TRIANGLE_FAN
         pipeline.cull = cull ? MTLCullModeBack : MTLCullModeNone;
         pipeline.fill = wireframe ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
         pipeline.biasScale = biasScale;
@@ -962,6 +1042,7 @@ JNIEXPORT jboolean JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetPipeli
         [enc setTriangleFillMode:pipeline.fill];
         [enc setDepthBias:pipeline.biasConstant slopeScale:pipeline.biasScale clamp:0.0f];
         encoder->primitive = pipeline.primitive;
+        encoder->fan = pipeline.fan;
         return JNI_TRUE;
     }
 }
@@ -984,6 +1065,40 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetTexture(JN
     [encoder.render setFragmentTexture:texture atIndex:(NSUInteger)index];
     [encoder.render setVertexSamplerState:sampler atIndex:(NSUInteger)index];
     [encoder.render setFragmentSamplerState:sampler atIndex:(NSUInteger)index];
+}
+
+// Texel buffer (e.g. the clouds' CloudFaces): a texture over the buffer's bytes. Made per bind; cheap, and Metal
+// keeps it alive as long as the command buffer uses it.
+JNIEXPORT jboolean JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetTexelBuffer(JNIEnv *env, jclass cls, jlong encoderPtr, jint index,
+                                                                                     jlong bufferPtr, jlong offset, jlong length,
+                                                                                     jstring formatName, jint blockSize) {
+    @autoreleasepool {
+        MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+        id<MTLBuffer> buffer = FROM_JAVA(id<MTLBuffer>, bufferPtr);
+        MTLPixelFormat format = pixelFormatFor(stringFrom(env, formatName));
+        if (format == MTLPixelFormatInvalid || blockSize <= 0) {
+            return JNI_FALSE;
+        }
+        NSUInteger alignment = [encoder.backend.device minimumTextureBufferAlignmentForPixelFormat:format];
+        if (alignment > 0 && (NSUInteger)offset % alignment != 0) {
+            return JNI_FALSE;
+        }
+        NSUInteger width = (NSUInteger)(length / blockSize);
+        if (width == 0) {
+            return JNI_FALSE;
+        }
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:format
+                                                                                            width:width
+                                                                                  resourceOptions:buffer.resourceOptions
+                                                                                            usage:MTLTextureUsageShaderRead];
+        id<MTLTexture> texture = [buffer newTextureWithDescriptor:desc offset:(NSUInteger)offset bytesPerRow:width * (NSUInteger)blockSize];
+        if (!texture) {
+            return JNI_FALSE;
+        }
+        [encoder.render setVertexTexture:texture atIndex:(NSUInteger)index];
+        [encoder.render setFragmentTexture:texture atIndex:(NSUInteger)index];
+        return JNI_TRUE;
+    }
 }
 
 JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetPushConstants(JNIEnv *env, jclass cls, jlong encoderPtr,
@@ -1032,6 +1147,10 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassDrawIndexed(J
     if (!encoder.pipelineReady || !encoder.indexBuffer || indexCount <= 0) {
         return;
     }
+    if (encoder->fan) {
+        logOnce(@"indexed-fan", @"indexed TRIANGLE_FAN draws are not supported yet (skipped)");
+        return;
+    }
     [encoder.render drawIndexedPrimitives:encoder->primitive
                                indexCount:(NSUInteger)indexCount
                                 indexType:encoder->indexType
@@ -1046,6 +1165,33 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassDraw(JNIEnv *
                                                                        jint instanceCount, jint firstVertex, jint firstInstance) {
     MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
     if (!encoder.pipelineReady || vertexCount <= 0) {
+        return;
+    }
+    if (encoder->fan) {
+        if (vertexCount < 3) {
+            return;
+        }
+        NSUInteger triangles = (NSUInteger)vertexCount - 2;
+        MMCBackend *backend = encoder.backend;
+        if (!backend.fanIndices || backend.fanIndices.length < triangles * 3 * sizeof(uint32_t)) {
+            NSUInteger capacity = MAX(triangles, (NSUInteger)1024);
+            id<MTLBuffer> buffer = [backend.device newBufferWithLength:capacity * 3 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+            uint32_t *idx = (uint32_t *)buffer.contents;
+            for (NSUInteger t = 0; t < capacity; t++) {
+                idx[t * 3] = 0;
+                idx[t * 3 + 1] = (uint32_t)(t + 1);
+                idx[t * 3 + 2] = (uint32_t)(t + 2);
+            }
+            backend.fanIndices = buffer;   // the old buffer stays alive while command buffers reference it
+        }
+        [encoder.render drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                   indexCount:triangles * 3
+                                    indexType:MTLIndexTypeUInt32
+                                  indexBuffer:backend.fanIndices
+                            indexBufferOffset:0
+                                instanceCount:(NSUInteger)MAX(instanceCount, 1)
+                                   baseVertex:firstVertex
+                                 baseInstance:(NSUInteger)firstInstance];
         return;
     }
     [encoder.render drawPrimitives:encoder->primitive

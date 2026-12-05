@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
@@ -61,9 +62,12 @@ final class MetalRenderPass implements RenderPassBackend {
 		UniformType type = index < uniforms.size() ? uniforms.get(index).type() : null;
 		if (value instanceof GpuBufferSlice slice) {
 			if (type == UniformType.TEXEL_BUFFER) {
-				if (!warnedTexelBuffer) {
+				GpuFormat format = uniforms.get(index).gpuFormat();
+				if (!MetalNative.nativePassSetTexelBuffer(encoder, index, ((MetalBuffer) slice.buffer()).handle(), slice.offset(), slice.length(),
+						format.name(), format.blockSize()) && !warnedTexelBuffer) {
 					warnedTexelBuffer = true;
-					MetalMC.LOGGER.warn("Metal backend: texel buffers ({}) are not supported yet", uniforms.get(index).name());
+					MetalMC.LOGGER.warn("Metal backend: texel buffer {} ({}, offset {}) could not be bound", uniforms.get(index).name(), format,
+							slice.offset());
 				}
 				return;
 			}

@@ -42,7 +42,8 @@ dependencies {
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
 	// We give Sodium a Metal drawing path (dependency only; no Sodium code is copied into this mod).
-	implementation "maven.modrinth:sodium:${project.sodium_version}"
+	// `./gradlew runClient -PnoSodium` starts the dev game without Sodium (vanilla rendering tests).
+	add(project.hasProperty('noSodium') ? 'compileOnly' : 'implementation', "maven.modrinth:sodium:${project.sodium_version}")
 }
 
 // ---------------------------------------------------------------------------

@@ -540,8 +540,25 @@ Findings before starting:
   feature flag still off.
 - Tested: title screen, Sodium video settings, world list all correct.
 
+### 26.4 done (2026-12-05): the vanilla world
+- Sodium is now `recommends` (not required) on this branch: the backend draws vanilla by itself.
+  `./gradlew runClient -PnoSodium` runs the dev game without it.
+- Crash on world load: vanilla terrain uses multi-draw-indirect whenever drawIndirect is reported; now reporting
+  multiDrawIndirect and multiDrawDirectSeparate (native loops over the draws).
+- TRIANGLE_FAN (sky disc, sunrise): drawn as triangles through a shared 0,i,i+1 index buffer (indexed fans: not yet).
+  Symptom before: a darker wedge in the sky.
+- Texel buffers (clouds' CloudFaces, R8_SINT): a texture-buffer view over the MTLBuffer bytes per bind.
+  Symptom before: a striped white/grey square straight overhead (clouds reading a stale texture).
+  Debug lesson: F3+S dumps all atlases to run/screenshots/debug (uses our read-back path; it works).
+- Partial clears (GUI item atlas slots): a render pass with load actions, viewport + scissor on the region, one
+  triangle from backend.metal (clear_vertex/clear_fragment) writing color and depth (vertex z). Symptom before:
+  creative-inventory icons drawn over each other (see-through glass showed the previous item).
+- Tested OK: world loads, terrain, sky, sun, moon, clouds (fast + fancy), hand, mobs, water, leaves, Improved
+  Transparency, glowing outlines, weather, particles, Nether, End, enchant glint, F2 screenshots, item icons.
+- FPS (no Sodium, windowed, not the FPS method): 60-70. Every draw is one JNI call, multi-draws are loops: for 26.6.
+
 ## Next step
-- mc26.3: milestone 26.4, the vanilla world (test without Sodium first): terrain, entities, sky, clouds (texel buffer), particles, post effects.
+- mc26.3: milestone 26.5, Sodium on Metal: its draw path (DrawBackend OPENGL -> RenderPass.multiDrawIndexed) on our backend.
 - Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
   Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),

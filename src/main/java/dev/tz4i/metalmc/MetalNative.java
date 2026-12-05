@@ -101,6 +101,10 @@ public final class MetalNative {
 
 	public static native void nativeEncoderEndPass(long encoder);
 
+	/** Clears a region (color and/or depth; 0 = skip) at one mip level, with a scissored draw. */
+	public static native void nativeEncoderClearRegion(long encoder, long color, float r, float g, float b, float a, long depth, double clearDepth,
+			int x, int y, int width, int height, int mip);
+
 	/** Whole-texture clear (color and/or depth; 0 = skip) at one mip level. */
 	public static native void nativeEncoderClear(long encoder, long color, float r, float g, float b, float a, long depth, double clearDepth,
 			int mip);
@@ -140,6 +144,10 @@ public final class MetalNative {
 	public static native void nativePassSetBuffer(long encoder, int index, long buffer, long offset);
 
 	public static native void nativePassSetTexture(long encoder, int index, long textureView, long sampler);
+
+	/** Binds buffer bytes [offset, offset+length) as a texture buffer of formatName at texture slot index. false = not possible. */
+	public static native boolean nativePassSetTexelBuffer(long encoder, int index, long buffer, long offset, long length, String formatName,
+			int blockSize);
 
 	public static native void nativePassSetPushConstants(long encoder, long address, int length);
 
