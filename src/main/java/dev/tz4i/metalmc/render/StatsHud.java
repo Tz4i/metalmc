@@ -40,6 +40,8 @@ public final class StatsHud {
 
 	private static long swapStartNanos;
 	private static float swapMillis;
+	private static long blitStartNanos;
+	private static float blitMillis;
 
 	private StatsHud() {
 	}
@@ -52,6 +54,17 @@ public final class StatsHud {
 	public static void swapEnd() {
 		if (swapStartNanos != 0) {
 			swapMillis = FrameTimings.smooth(swapMillis, (System.nanoTime() - swapStartNanos) / 1.0e6f);
+		}
+	}
+
+	/** Minecraft's main framebuffer -> window copy (RenderTarget.blitToScreen), both modes. */
+	public static void blitBegin() {
+		blitStartNanos = System.nanoTime();
+	}
+
+	public static void blitEnd() {
+		if (blitStartNanos != 0) {
+			blitMillis = FrameTimings.smooth(blitMillis, (System.nanoTime() - blitStartNanos) / 1.0e6f);
 		}
 	}
 
@@ -84,8 +97,9 @@ public final class StatsHud {
 
 		boolean metal = MetalOverlay.mode() == MetalOverlay.Mode.METAL && !MetalOverlay.hasFailed();
 		String[] lines = {
-				String.format("FPS %d | frame %.2f ms | swap %.2f ms | cpu %.2f ms", mc.getFps(), frameMillis, swapMillis,
-						Math.max(0.0f, frameMillis - swapMillis)),
+				String.format("FPS %d | frame %.2f ms | swap %.2f ms | cpu %.2f ms | blit %.2f ms | gl gpu (world) %.2f ms",
+						mc.getFps(), frameMillis, swapMillis, Math.max(0.0f, frameMillis - swapMillis), blitMillis,
+						GlGpuTimer.millis()),
 				String.format("last %d frames: worst %.1f ms | p99 %.1f ms", historyCount, worst(), p99Millis),
 				metal
 						? String.format("Terrain: Metal | %d sections / %d + %d draws | anim %d/s | sync: %s | enc (U): %s",

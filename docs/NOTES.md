@@ -445,6 +445,21 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   final flush). So VertexBuffer.draw no longer flushes for them (`world/OutlineDraws`): OpenGL draws them on the
   side, Metal keeps the whole world. Glowing mobs (267): Metal 182 FPS / 5.44 ms vs OpenGL 125 / 7.87.
 
+- 8.9 Fast-graphics gap analysis (2026-12-05, night at the lake spot, Fast):
+  - New diagnostics: HUD `blit` (RenderTarget.blitToScreen(II), CPU), `gl gpu (world)` (GL timer query around
+    LevelRenderer.renderLevel + Metal's end-of-frame composite; an upper bound, includes GPU idle gaps), and
+    L debug mode "no composite" (Metal draws, OpenGL never reads its image; world missing on screen).
+  - blit is NOT more expensive in Metal mode (0.44 vs 0.56 ms): the 8.5 JFR finding no longer holds.
+  - No composite: cpu 2.04 -> 1.85 ms (OpenGL: 1.80) but swap 1.23 -> 1.37: frame 3.27 -> 3.21 only. CPU is at
+    parity; the gap is in the swap = waiting for the GPU.
+  - Tried "early submit" (sky + opaque terrain in their own command buffer, committed by the worker right after
+    encoding, rest in a second pass that loads color + depth): wait 0.22 -> 0.08 but Metal GPU 1.24 -> 2.48 ms
+    (store + reload of color/depth) and frame 3.38 -> 3.52 ms. Removed again (code not kept).
+  - GPU comparison: Metal mode = Metal 1.19 ms + OpenGL 0.20 ms (composite) vs OpenGL mode world 0.74 ms (at
+    most). Frame 3.58 vs 3.07 ms. Most of the extra GPU time is the IOSurface round trip: Metal stores the
+    finished image uncompressed into the IOSurface (~0.27 ms, milestone 7 measurement) and OpenGL reads it back
+    in the composite (0.20 ms); plain OpenGL renders straight into its own compressed framebuffer.
+
 ## Next step
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).

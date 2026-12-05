@@ -1,5 +1,6 @@
 package dev.tz4i.metalmc.mixin.world;
 
+import dev.tz4i.metalmc.render.GlGpuTimer;
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.world.WorldCapture;
 
@@ -18,6 +19,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class GameRendererWorldMixin {
 	@Inject(method = "renderLevel",
 			at = @At(value = "INVOKE",
+					target = "Lnet/minecraft/client/renderer/LevelRenderer;renderLevel(Lcom/mojang/blaze3d/vertex/PoseStack;FJZLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/GameRenderer;Lnet/minecraft/client/renderer/LightTexture;Lorg/joml/Matrix4f;)V"))
+	private void metalmc$levelStart(CallbackInfo ci) {
+		GlGpuTimer.begin();
+	}
+
+	@Inject(method = "renderLevel",
+			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/LevelRenderer;renderLevel(Lcom/mojang/blaze3d/vertex/PoseStack;FJZLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/GameRenderer;Lnet/minecraft/client/renderer/LightTexture;Lorg/joml/Matrix4f;)V",
 					shift = At.Shift.AFTER))
 	private void metalmc$levelDone(CallbackInfo ci) {
@@ -25,5 +33,6 @@ public abstract class GameRendererWorldMixin {
 		MetalOverlay.flushFinal();
 		// Normally Metal consumed the captures; this drops leftovers of a frame that never got that far.
 		WorldCapture.reset();
+		GlGpuTimer.end();
 	}
 }

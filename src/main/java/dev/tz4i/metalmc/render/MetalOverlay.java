@@ -357,8 +357,10 @@ public final class MetalOverlay {
 				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, main.frameBufferId);
 				GlStateManager._viewport(0, 0, main.width, main.height);
 			}
-			composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f, null, 0, ownsBackground,
-					!finalPass);
+			if (MetalTerrain.debugMode() != MetalTerrain.DebugMode.NO_COMPOSITE) {
+				composite.draw(glTextures[targetIndex][COLOR], glTextures[targetIndex][DEPTH], 1.0f, null, 0, ownsBackground,
+						!finalPass);
+			}
 			if (rebind) {
 				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousFramebuffer);
 				GlStateManager._viewport(VIEWPORT[0], VIEWPORT[1], VIEWPORT[2], VIEWPORT[3]);

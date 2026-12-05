@@ -25,6 +25,7 @@
 		"world.LevelRendererFabulousAccessor",
 		"world.LevelRendererSkyInvoker",
 		"world.LevelRendererWorldMixin",
+		"world.RenderTargetBlitMixin",
 		"world.RenderTargetFabulousMixin",
 		"world.TextureLifecycleMixin",
 		"world.VertexBufferWorldMixin",

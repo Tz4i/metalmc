@@ -63,7 +63,9 @@ public final class MetalTerrain {
 	 * draws, more triangles); NO_DRAWS keeps only the per-frame clears and copies (fixed overhead).
 	 */
 	public enum DebugMode {
-		NORMAL("normal"), NO_FACE_CULLING("no face culling"), NO_DRAWS("no draws");
+		NORMAL("normal"), NO_FACE_CULLING("no face culling"), NO_DRAWS("no draws"),
+		/** Metal draws as usual but OpenGL never reads its image (measures the Metal -> OpenGL hand-off). */
+		NO_COMPOSITE("no composite (world missing)");
 
 		final String label;
 
