@@ -362,6 +362,11 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
 - World border: already Metal without changes (position_tex + POSITION_TEX like the sky; polygon offset and blend
   through the GL state capture). User-verified 2026-12-05: HUD stays `end of frame` next to a border.
 
+- FPS after 8.3 (2026-12-05, fullscreen 2560x1440, F3 closed, scheduled sync, RD 12, M4; rainy evening at the
+  lake spot, same view for both): Metal 268 FPS / 3.72 ms vs OpenGL (Sodium) 330 FPS / 3.32 ms = ~81% of GL
+  (milestone 7: ~72%). Metal HUD: cpu prep 0.06, enc 0.42, wait 0.23, comp 0.05 ms; GPU 2.38 ms; one composite
+  per frame (`end of frame`). Metal p99 8.7 ms vs GL 11.1 ms (GL worst 45.7 ms right after the O switch reload).
+
 ## Next step
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).
