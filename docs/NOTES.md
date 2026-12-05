@@ -339,7 +339,22 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   - Gotcha: the terrain state is re-set after world draws, including depth bias (a polygon-offset draw could
     leave it on).
 
+- 8.3a particles, rain/snow, clouds (2026-12-05), user-verified; HUD now shows `OpenGL from: end of frame`:
+  the whole world is ONE Metal pass and one composite per frame (only hand + GUI stay in OpenGL).
+  - Particles + weather: program 14 (text-like: color x lightmap, alpha test 0.1; fog from the plain position),
+    PARTICLE format (POSITION_TEX_COLOR_LIGHTMAP). Rain/snow use the particle shader, so they came for free.
+  - Clouds: Sodium replaces vanilla's (its CloudRenderer, own "clouds" shader, POSITION_COLOR, DYNAMIC buffer
+    rebuilt only when the cloud cells change). `CloudRendererMixin` (remap=false) makes uploads during its render
+    get mirrored; the shader is recognized by name ("clouds"); program 16 = own MSL with the same look (30% fog
+    tint, alpha fade over 4x the fog band by horizontal distance). Depth prepass + EQUAL color pass works in Metal
+    (same vertex function in both pipelines). Vanilla position_tex_color_normal clouds also ported (program 15,
+    unused while Sodium is installed).
+  - BUG found + fixed: the composite ran with whatever GL color mask the flushing draw had set (clouds' depth
+    prepass sets colorMask false) -> the world vanished. GlComposite now forces color mask on + blend equation
+    ADD and restores both. Lesson: the composite can land in the middle of any draw's state setup.
+  - Pipeline cache key: program moved to bits 32+ (more than 16 programs now).
+
 ## Next step
-- 8.3: particles, clouds, weather (rain/snow), block breaking (crumbling), then the remaining OpenGL draws the
-  HUD line `OpenGL from:` names; goal: one composite per frame. Use the census (N) to see what is left.
-- Then measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K).
+- Check what still reaches OpenGL sometimes: block breaking (crumbling), world border, glowing-entity outlines
+  (separate target, stays OpenGL), debug renderers; census (N) while doing each.
+- Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).

@@ -23,6 +23,7 @@
 		"world.LevelRendererWorldMixin",
 		"world.TextureLifecycleMixin",
 		"world.VertexBufferWorldMixin",
+		"sodium.CloudRendererMixin",
 		"sodium.RenderRegionManagerMixin",
 		"sodium.RenderRegionMixin",
 		"sodium.RenderSectionManagerMixin"

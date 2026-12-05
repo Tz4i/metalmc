@@ -111,6 +111,16 @@ fragment WorldFragmentOut world_position_tex_fragment(WorldVertexOut in [[stage_
 }
 
 // "position_tex_color": texture times vertex color times ColorModulator; alpha below 0.1 dropped (End sky).
+// position_tex_color_normal (clouds): texture times vertex color, alpha test at 0.1, fog. The normal is unused.
+fragment WorldFragmentOut clouds_fragment(WorldVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]],
+                                          texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {
+    float4 color = tex.sample(smp, in.uv) * in.color * u.colorModulator;
+    if (color.a < 0.1) {
+        discard_fragment();
+    }
+    return worldOut(worldLinearFog(color, in.fogDistance, u), in.position);
+}
+
 fragment WorldFragmentOut world_position_tex_color_fragment(WorldVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]],
                                                             texture2d<float> tex [[texture(0)]], sampler smp [[sampler(0)]]) {
     float4 color = tex.sample(smp, in.uv) * in.color;
@@ -214,6 +224,15 @@ vertex EntityVertexOut text_vertex(TextVertexIn in [[stage_in]], constant WorldU
                                    texture2d<float> lightmap [[texture(2)]]) {
     EntityVertexOut out = entityTransform(in.position, in.uv0, u);
     out.color = in.color * entityLightmap(lightmap, in.uv2);
+    return out;
+}
+
+// particles: like text (vertex color times lightmap, alpha test), fog distance from the plain position.
+vertex EntityVertexOut particle_vertex(TextVertexIn in [[stage_in]], constant WorldUniforms &u [[buffer(1)]],
+                                       texture2d<float> lightmap [[texture(2)]]) {
+    EntityVertexOut out = entityTransform(in.position, in.uv0, u);
+    out.color = in.color * entityLightmap(lightmap, in.uv2);
+    out.fogDistance = worldFogDistance(u.modelView, in.position, u.fogShape);
     return out;
 }
 
@@ -390,4 +409,36 @@ vertex WorldVertexOut lines_vertex(LinesVertexIn in [[stage_in]], uint vertexId 
 
 fragment WorldFragmentOut lines_fragment(WorldVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]]) {
     return worldOut(worldLinearFog(in.color * u.colorModulator, in.fogDistance, u), in.position);
+}
+
+// ---- Sodium's clouds ----
+// Sodium replaces vanilla's clouds with its own geometry (POSITION_COLOR) and shader: flat vertex color tinted
+// by the shader color, pulled 30% towards the fog color, and faded out (alpha) over a wide band starting at
+// FogStart, by horizontal distance from the camera.
+
+struct SodiumCloudsVertexIn {
+    float3 position [[attribute(0)]];
+    float4 color    [[attribute(1)]];
+};
+
+vertex WorldVertexOut sodium_clouds_vertex(SodiumCloudsVertexIn in [[stage_in]], constant WorldUniforms &u [[buffer(1)]]) {
+    WorldVertexOut out;
+    out.position = u.projection * u.modelView * float4(in.position, 1.0);
+    out.color = in.color;
+    out.uv = float2(0.0);
+    out.fogDistance = length((u.modelView * float4(in.position.x, 0.0, in.position.z, 1.0)).xyz);
+    return out;
+}
+
+fragment WorldFragmentOut sodium_clouds_fragment(WorldVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]]) {
+    float4 color = in.color * u.colorModulator;
+    if (color.a < 0.1) {
+        discard_fragment();
+    }
+    float fadeEnd = u.fogStart + (u.fogEnd - u.fogStart) * 4.0;
+    float fade = in.fogDistance <= u.fogStart ? 1.0
+        : in.fogDistance >= fadeEnd ? 0.0
+        : smoothstep(fadeEnd, u.fogStart, in.fogDistance);
+    float alpha = clamp(color.a * fade * u.fogColor.a, 0.0, 1.0);
+    return worldOut(float4(mix(u.fogColor.rgb, color.rgb, 0.7), alpha), in.position);
 }

@@ -104,6 +104,9 @@ final class GlComposite {
 		int prevSrcAlpha = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA);
 		int prevDstAlpha = GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA);
 		int prevBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+		// E.g. clouds: their depth-only first pass turns color writes off before drawing (and a flush lands there).
+		GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, COLOR_MASK);
+		int prevBlendEquation = GL11.glGetInteger(GL20.GL_BLEND_EQUATION_RGB);
 
 		GlStateManager._activeTexture(GL13.GL_TEXTURE2);
 		int prevRect2 = GL11.glGetInteger(GL31.GL_TEXTURE_BINDING_RECTANGLE);
@@ -120,6 +123,8 @@ final class GlComposite {
 		GlStateManager._depthMask(true);
 		GlStateManager._disableCull();
 		GlStateManager._enableBlend();
+		GlStateManager._colorMask(true, true, true, true);
+		GlStateManager._blendEquation(GL14.GL_FUNC_ADD);
 		// Premultiplied color (or plain overwrite in replace mode); keep the framebuffer's alpha channel untouched.
 		GlStateManager._blendFuncSeparate(GL11.GL_ONE, replace ? GL11.GL_ZERO : GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ZERO, GL11.GL_ONE);
 
@@ -161,5 +166,9 @@ final class GlComposite {
 		if (prevDepthTest) GlStateManager._enableDepthTest(); else GlStateManager._disableDepthTest();
 		if (prevCull) GlStateManager._enableCull(); else GlStateManager._disableCull();
 		GlStateManager._depthMask(prevDepthMask);
+		GlStateManager._colorMask(COLOR_MASK.get(0) != 0, COLOR_MASK.get(1) != 0, COLOR_MASK.get(2) != 0, COLOR_MASK.get(3) != 0);
+		GlStateManager._blendEquation(prevBlendEquation);
 	}
+
+	private static final java.nio.ByteBuffer COLOR_MASK = org.lwjgl.BufferUtils.createByteBuffer(4);
 }

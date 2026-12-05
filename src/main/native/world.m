@@ -74,6 +74,9 @@ static NSString *const kFragmentFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"end_portal_fragment",
     @"end_gateway_fragment",
     @"lines_fragment",
+    @"text_fragment",
+    @"clouds_fragment",
+    @"sodium_clouds_fragment",
 };
 
 static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
@@ -84,6 +87,9 @@ static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"text_vertex",
     @"end_portal_vertex", @"end_portal_vertex",
     @"lines_vertex",
+    @"particle_vertex",
+    @"world_vertex",
+    @"sodium_clouds_vertex",
 };
 
 // Which shader attributes each program's vertex function reads (bit i = attribute i:
@@ -94,6 +100,9 @@ static const uint32_t kProgramAttributes[MMC_WORLD_PROGRAM_COUNT] = {
     0x17,
     0x01, 0x01,
     0x23,
+    0x17,
+    0x07,
+    0x03,
 };
 
 // Vertex layouts: { stride, color, uv0, uv1, uv2, normal } byte offsets (-1 = not in this format);
@@ -106,6 +115,8 @@ static const int kFormats[MMC_WORLD_FORMAT_COUNT][6] = {
     { 36, 12, 16, 24, 28, 32 },   // NEW_ENTITY
     { 28, 12, 16, -1, 24, -1 },   // POSITION_COLOR_TEX_LIGHTMAP
     { 20, 12, -1, -1, -1, 16 },   // POSITION_COLOR_NORMAL (+ 1 byte padding)
+    { 28, 20, 12, -1, 24, -1 },   // PARTICLE (POSITION_TEX_COLOR_LIGHTMAP)
+    { 28, 20, 12, -1, -1, 24 },   // POSITION_TEX_COLOR_NORMAL (+ 1 byte padding)
 };
 
 // Constant defaults for attributes a layout does not have (bound at buffer index 3).
@@ -191,7 +202,7 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t program, uint32_t for
 - (id<MTLRenderPipelineState>)pipelineFor:(const MMCWorldDraw *)d error:(NSString **)problem {
     BOOL blend = (d->flags & MMC_WORLD_BLEND) != 0;
     BOOL depthWrite = (d->flags & MMC_WORLD_DEPTH_WRITE) != 0;
-    uint64_t key = (uint64_t)d->program
+    uint64_t key = ((uint64_t)d->program << 32)
         | ((uint64_t)d->format << 4)
         | ((uint64_t)(blend ? 1 : 0) << 8)
         | ((uint64_t)(depthWrite ? 1 : 0) << 9)

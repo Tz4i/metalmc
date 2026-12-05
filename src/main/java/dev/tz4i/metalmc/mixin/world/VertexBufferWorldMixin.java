@@ -28,7 +28,7 @@ public abstract class VertexBufferWorldMixin {
 
 	@Inject(method = "upload", at = @At("HEAD"))
 	private void metalmc$mirror(BufferBuilder.RenderedBuffer rendered, CallbackInfo ci) {
-		if (usage == VertexBuffer.Usage.STATIC) {
+		if (usage == VertexBuffer.Usage.STATIC || StaticBufferMirror.mirrorsDynamicUploads()) {
 			StaticBufferMirror.onUpload((VertexBuffer) (Object) this, rendered);
 		}
 	}

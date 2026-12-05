@@ -22,7 +22,10 @@ enum {
     MMC_WORLD_PROGRAM_END_PORTAL = 11,            // POSITION format; textures 0 (sky) and 1 (portal)
     MMC_WORLD_PROGRAM_END_GATEWAY = 12,
     MMC_WORLD_PROGRAM_LINES = 13,                 // POSITION_COLOR_NORMAL, lines widened to quads (block outline)
-    MMC_WORLD_PROGRAM_COUNT = 14,                 // at most 16 (4 bits of the pipeline cache key)
+    MMC_WORLD_PROGRAM_PARTICLE = 14,              // PARTICLE format (POSITION_TEX_COLOR_LIGHTMAP)
+    MMC_WORLD_PROGRAM_CLOUDS = 15,                // position_tex_color_normal (vanilla clouds)
+    MMC_WORLD_PROGRAM_SODIUM_CLOUDS = 16,         // Sodium's "clouds" shader (POSITION_COLOR)
+    MMC_WORLD_PROGRAM_COUNT = 17,
 };
 
 enum {
@@ -33,7 +36,9 @@ enum {
     MMC_WORLD_FORMAT_NEW_ENTITY = 4,
     MMC_WORLD_FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5,
     MMC_WORLD_FORMAT_POSITION_COLOR_NORMAL = 6,
-    MMC_WORLD_FORMAT_COUNT = 7,
+    MMC_WORLD_FORMAT_PARTICLE = 7,
+    MMC_WORLD_FORMAT_POSITION_TEX_COLOR_NORMAL = 8,
+    MMC_WORLD_FORMAT_COUNT = 9,                   // at most 16 (4 bits of the pipeline cache key)
 };
 
 enum {

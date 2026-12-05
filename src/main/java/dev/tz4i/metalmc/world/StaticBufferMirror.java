@@ -25,6 +25,17 @@ public final class StaticBufferMirror {
 	private StaticBufferMirror() {
 	}
 
+	private static boolean mirrorDynamicUploads;
+
+	/** While true, DYNAMIC buffers are mirrored on upload too (Sodium's cloud renderer; render thread only). */
+	public static void setMirrorDynamicUploads(boolean mirror) {
+		mirrorDynamicUploads = mirror;
+	}
+
+	public static boolean mirrorsDynamicUploads() {
+		return mirrorDynamicUploads;
+	}
+
 	public static void onUpload(VertexBuffer owner, BufferBuilder.RenderedBuffer rendered) {
 		release(owner);
 		if (!MetalMC.isMetalActive()) {

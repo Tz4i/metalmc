@@ -22,10 +22,15 @@ final class WorldFormats {
 	static final int PROGRAM_END_PORTAL = 11;
 	static final int PROGRAM_END_GATEWAY = 12;
 	static final int PROGRAM_LINES = 13;
+	static final int PROGRAM_PARTICLE = 14;
+	static final int PROGRAM_CLOUDS = 15;
+	static final int PROGRAM_SODIUM_CLOUDS = 16;
 
 	static final int FORMAT_NEW_ENTITY = 4;
 	static final int FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5;
 	static final int FORMAT_POSITION_COLOR_NORMAL = 6;
+	static final int FORMAT_PARTICLE = 7;
+	static final int FORMAT_POSITION_TEX_COLOR_NORMAL = 8;
 
 	private WorldFormats() {
 	}
@@ -39,6 +44,8 @@ final class WorldFormats {
 		if (format == DefaultVertexFormat.NEW_ENTITY) return FORMAT_NEW_ENTITY;
 		if (format == DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP) return FORMAT_POSITION_COLOR_TEX_LIGHTMAP;
 		if (format == DefaultVertexFormat.POSITION_COLOR_NORMAL) return FORMAT_POSITION_COLOR_NORMAL;
+		if (format == DefaultVertexFormat.PARTICLE) return FORMAT_PARTICLE;
+		if (format == DefaultVertexFormat.POSITION_TEX_COLOR_NORMAL) return FORMAT_POSITION_TEX_COLOR_NORMAL;
 		return -1;
 	}
 
@@ -59,12 +66,15 @@ final class WorldFormats {
 		if (program <= PROGRAM_POSITION_TEX_COLOR) return program;
 		if (program == PROGRAM_END_PORTAL || program == PROGRAM_END_GATEWAY) return PROGRAM_POSITION;
 		if (program == PROGRAM_LINES) return FORMAT_POSITION_COLOR_NORMAL;
+		if (program == PROGRAM_PARTICLE) return FORMAT_PARTICLE;
+		if (program == PROGRAM_CLOUDS) return FORMAT_POSITION_TEX_COLOR_NORMAL;
+		if (program == PROGRAM_SODIUM_CLOUDS) return PROGRAM_POSITION_COLOR;   // POSITION_COLOR format
 		return program == PROGRAM_TEXT ? FORMAT_POSITION_COLOR_TEX_LIGHTMAP : FORMAT_NEW_ENTITY;
 	}
 
 	/** Whether the program samples texture 0 / texture 1 (entity overlay, end portal) / the lightmap (texture 2). */
 	static boolean usesTexture0(int program) {
-		return program >= PROGRAM_POSITION_TEX;
+		return program >= PROGRAM_POSITION_TEX && program != PROGRAM_LINES && program != PROGRAM_SODIUM_CLOUDS;
 	}
 
 	static boolean usesTexture1(int program) {
@@ -73,7 +83,8 @@ final class WorldFormats {
 	}
 
 	static boolean usesLightmap(int program) {
-		return program >= PROGRAM_ENTITY_OVERLAY_CUTOUT && program <= PROGRAM_ENTITY_LIT || program == PROGRAM_TEXT;
+		return program >= PROGRAM_ENTITY_OVERLAY_CUTOUT && program <= PROGRAM_ENTITY_LIT || program == PROGRAM_TEXT
+				|| program == PROGRAM_PARTICLE;
 	}
 
 	/** Program id for a vanilla core shader (by identity), or -1 if Metal has no port of it yet. */
@@ -98,6 +109,10 @@ final class WorldFormats {
 		if (shader == GameRenderer.getRendertypeEndPortalShader()) return PROGRAM_END_PORTAL;
 		if (shader == GameRenderer.getRendertypeEndGatewayShader()) return PROGRAM_END_GATEWAY;
 		if (shader == GameRenderer.getRendertypeLinesShader()) return PROGRAM_LINES;
+		if (shader == GameRenderer.getParticleShader()) return PROGRAM_PARTICLE;
+		if (shader == GameRenderer.getPositionTexColorNormalShader()) return PROGRAM_CLOUDS;
+		// Sodium's own cloud shader (not reachable through GameRenderer): it is the only core shader named so.
+		if ("clouds".equals(shader.getName())) return PROGRAM_SODIUM_CLOUDS;
 		if (shader == GameRenderer.getPositionShader()) return PROGRAM_POSITION;
 		if (shader == GameRenderer.getPositionColorShader()) return PROGRAM_POSITION_COLOR;
 		if (shader == GameRenderer.getPositionTexShader()) return PROGRAM_POSITION_TEX;
