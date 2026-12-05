@@ -174,7 +174,11 @@ public final class WorldCapture {
 	 * @return true if captured (the caller must cancel the OpenGL draw and release the buffer)
 	 */
 	public static boolean captureImmediate(BufferBuilder.RenderedBuffer rendered) {
-		if (!(inSky || pending) || !RenderSystem.isOnRenderThread() || !drawsToMainTarget()) {
+		if (!(inSky || pending) || !RenderSystem.isOnRenderThread()) {
+			return false;
+		}
+		int layer = boundLayer();
+		if (layer < 0) {
 			return false;
 		}
 		BufferBuilder.DrawState state = rendered.drawState();
@@ -189,7 +193,7 @@ public final class WorldCapture {
 		}
 		int recordIndex = drawCount;
 		if (!record(shader, program, format, mode, state.vertexCount(), 0L, RenderSystem.getModelViewMatrix(),
-				RenderSystem.getProjectionMatrix())) {
+				RenderSystem.getProjectionMatrix(), layer)) {
 			return false;
 		}
 		int base = recordIndex * DRAW_STRIDE;
@@ -208,7 +212,11 @@ public final class WorldCapture {
 	 * @return true if captured (the caller must cancel the OpenGL draw)
 	 */
 	public static boolean captureBuffer(VertexBuffer buffer, Matrix4f modelView, Matrix4f projection, ShaderInstance shader) {
-		if (!(inSky || pending) || !RenderSystem.isOnRenderThread() || !drawsToMainTarget()) {
+		if (!(inSky || pending) || !RenderSystem.isOnRenderThread()) {
+			return false;
+		}
+		int layer = boundLayer();
+		if (layer < 0) {
 			return false;
 		}
 		StaticBufferMirror.Mirror mirror = StaticBufferMirror.get(buffer);
@@ -216,7 +224,8 @@ public final class WorldCapture {
 		if (mirror == null || program < 0 || WorldFormats.formatOf(program) != mirror.format()) {
 			return notCaptured("buffer draw: shader " + (shader != null ? shader.getName() : "none") + ", mirrored " + (mirror != null));
 		}
-		return record(shader, program, mirror.format(), mirror.mode(), mirror.vertexCount(), mirror.buffer(), modelView, projection);
+		return record(shader, program, mirror.format(), mirror.mode(), mirror.vertexCount(), mirror.buffer(), modelView, projection,
+				layer);
 	}
 
 	/** A draw Metal can't take: in the sky phase OpenGL takes the whole sky; in the world phase it flushes. */
@@ -228,7 +237,7 @@ public final class WorldCapture {
 	}
 
 	private static boolean record(ShaderInstance shader, int program, int format, int mode, int vertexCount, long staticBuffer,
-			Matrix4f modelView, Matrix4f projection) {
+			Matrix4f modelView, Matrix4f projection, int layer) {
 		long texture = 0, texture1 = 0, texture2 = 0;
 		int flags = 0;
 		if (WorldFormats.usesTexture0(program)) {
@@ -331,6 +340,8 @@ public final class WorldCapture {
 			b.putFloat(base + 340, GL11.glGetFloat(GL11.GL_POLYGON_OFFSET_UNITS));
 		}
 		b.putFloat(base + 356, RenderSystem.getShaderLineWidth());
+		b.putInt(base + 360, layer);
+		FabulousLayers.countDraw(layer);
 		drawCount++;
 		return true;
 	}
@@ -356,10 +367,12 @@ public final class WorldCapture {
 		return ((LightTextureAccessor) Minecraft.getInstance().gameRenderer.lightTexture()).metalmc$getLightTexture().getId();
 	}
 
-	/** Metal's image only replaces the main framebuffer; draws into other targets (entity outlines) stay in OpenGL. */
-	private static boolean drawsToMainTarget() {
-		int bound = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-		return bound == Minecraft.getInstance().getMainRenderTarget().frameBufferId;
+	/**
+	 * The layer the draw goes to: the main framebuffer, or in a Fabulous frame Metal takes, one of the layer
+	 * framebuffers (FabulousLayers). Draws into other targets (entity outlines) stay in OpenGL: -1.
+	 */
+	private static int boundLayer() {
+		return FabulousLayers.layerOfFramebuffer(GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING));
 	}
 
 	private static int appendStaging(ByteBuffer vertices) {

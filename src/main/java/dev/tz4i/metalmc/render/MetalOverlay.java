@@ -14,6 +14,7 @@ import dev.tz4i.metalmc.mixin.world.FogRendererAccessor;
 import dev.tz4i.metalmc.terrain.MetalChunkStore;
 import dev.tz4i.metalmc.terrain.MetalTerrain;
 import dev.tz4i.metalmc.terrain.TerrainCamera;
+import dev.tz4i.metalmc.world.FabulousLayers;
 import dev.tz4i.metalmc.world.WorldCapture;
 
 import me.jellysquid.mods.sodium.client.render.chunk.lists.SortedRenderLists;
@@ -175,6 +176,7 @@ public final class MetalOverlay {
 	public static boolean drawOpaqueTerrain(SortedRenderLists visible) {
 		translucentMerged = false;
 		opaqueDrawnThisFrame = false;
+		FabulousLayers.abandon();
 		if (pendingOpaque) {
 			// A frame that never reached its flush (interrupted): drop it.
 			pendingOpaque = false;
@@ -208,6 +210,8 @@ public final class MetalOverlay {
 		}
 		pendingOpaque = true;
 		WorldCapture.beginWorld();
+		// Fabulous graphics: Metal draws and merges the layers too (milestone 8.7), unless the targets are missing.
+		boolean fabulous = FabulousLayers.begin();
 		earlyBegun = false;
 		if (earlyTerrain) {
 			// Milestone 8.5: start the pass now; a worker thread encodes the terrain while Minecraft goes on.
@@ -233,8 +237,8 @@ public final class MetalOverlay {
 				return false;
 			}
 		}
-		if (Minecraft.useShaderTransparency()) {
-			// Fabulous graphics copies the main depth buffer around with blits we don't watch: no waiting.
+		if (Minecraft.useShaderTransparency() && !fabulous) {
+			// Fabulous graphics without its layer targets: no waiting.
 			flushOpaque("fabulous graphics");
 		}
 		return true;
@@ -308,6 +312,10 @@ public final class MetalOverlay {
 		pendingOpaque = false;
 		WorldCapture.endWorld();
 		lastFlushReason = reason;
+		boolean fabulous = FabulousLayers.isActive();
+		int skippedClears = FabulousLayers.skippedClears();
+		int skippedDepthCopies = FabulousLayers.skippedDepthCopies();
+		FabulousLayers.end();
 		try {
 			// Milestone 8: captured world draws (the sky) go first; if the whole sky was captured, Metal starts
 			// from Minecraft's own clear color (the fog color) and replaces OpenGL's background.
@@ -324,7 +332,7 @@ public final class MetalOverlay {
 					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.beforeTerrain(),
 					WorldCapture.beforeTranslucent(),
 					WorldCapture.staging(), WorldCapture.stagingLength(),
-					CLEAR, finalPass, NATIVE_TIMINGS);
+					CLEAR, finalPass, fabulous, NATIVE_TIMINGS);
 			WorldCapture.reset();
 			if (error != null) {
 				throw new IllegalStateException(error);
@@ -354,6 +362,10 @@ public final class MetalOverlay {
 				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousFramebuffer);
 				GlStateManager._viewport(VIEWPORT[0], VIEWPORT[1], VIEWPORT[2], VIEWPORT[3]);
 			}
+			if (fabulous && !finalPass) {
+				// OpenGL draws the rest of this frame's layers: give it the clears / depth copies it skipped.
+				FabulousLayers.replaySkipped(skippedClears, skippedDepthCopies);
+			}
 			FrameTimings.composite = FrameTimings.smooth(FrameTimings.composite, FrameTimings.millisSince(t2));
 			opaqueDrawnThisFrame = true;
 		} catch (Throwable t) {
@@ -362,6 +374,9 @@ public final class MetalOverlay {
 			WorldCapture.reset();
 			MetalMC.LOGGER.error("Metal terrain failed; switching back to Sodium's OpenGL terrain for this session", t);
 			requestOpenGlMeshes();
+			if (fabulous && !finalPass) {
+				FabulousLayers.replaySkipped(skippedClears, skippedDepthCopies);
+			}
 		}
 	}
 
@@ -385,7 +400,8 @@ public final class MetalOverlay {
 	 */
 	public static boolean renderTranslucentTerrain() {
 		translucentMerged = false;
-		if (pendingOpaque && !failed && mode == Mode.METAL && !Minecraft.useShaderTransparency()) {
+		if (pendingOpaque && !failed && mode == Mode.METAL
+				&& (!Minecraft.useShaderTransparency() || FabulousLayers.isActive())) {
 			try {
 				int before = MetalTerrain.drawCount();
 				lastTranslucentQuadCount = MetalTerrain.appendTranslucent();
@@ -517,7 +533,8 @@ public final class MetalOverlay {
 	private static void ensureResources(int w, int h) throws IOException {
 		if (frame == 0) {
 			frame = MetalNative.nativeFrameCreate(MetalMC.device(),
-					readResource("/metalmc/shaders/terrain.metal") + "\n" + readResource("/metalmc/shaders/world.metal"));
+					readResource("/metalmc/shaders/terrain.metal") + "\n" + readResource("/metalmc/shaders/world.metal")
+							+ "\n" + readResource("/metalmc/shaders/fabulous.metal"));
 			for (int[] textures : glTextures) {
 				for (int i = 0; i < textures.length; i++) {
 					textures[i] = GL11.glGenTextures();

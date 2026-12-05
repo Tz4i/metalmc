@@ -138,6 +138,11 @@ static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.meta
 @property(nonatomic) jint pendingIndex;
 @property(nonatomic) uint64_t pendingBeginNanos;        // render-thread time spent in the begin call
 @property(atomic) float lastWorkerMillis;                // worker encode time of the last early pass
+// Fabulous graphics (milestone 8.7): one color + depth image per extra layer (translucent, item entities,
+// particles, weather, clouds), made on the first Fabulous frame, and the pipeline that merges them.
+@property(nonatomic, strong) NSArray<id<MTLTexture>> *layerColors;
+@property(nonatomic, strong) NSArray<id<MTLTexture>> *layerDepths;
+@property(nonatomic, strong) id<MTLRenderPipelineState> fabulousPipeline;
 @end
 
 @implementation MMCFrame
@@ -265,6 +270,19 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
             return 0;
         }
 
+        MTLRenderPipelineDescriptor *fd = [MTLRenderPipelineDescriptor new];
+        fd.label = @"metalmc fabulous merge";
+        fd.vertexFunction = [library newFunctionWithName:@"fabulous_vertex"];
+        fd.fragmentFunction = [library newFunctionWithName:@"fabulous_fragment"];
+        fd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        id<MTLRenderPipelineState> fabulousPipeline = (fd.vertexFunction && fd.fragmentFunction)
+            ? [device newRenderPipelineStateWithDescriptor:fd error:&error] : nil;
+        if (fabulousPipeline == nil) {
+            mmc_throw(env, [NSString stringWithFormat:@"Metal Fabulous pipeline failed: %@",
+                            error ? error.localizedDescription : @"fabulous functions not found"]);
+            return 0;
+        }
+
         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
         // LessEqual like Minecraft's GL_LEQUAL: coplanar quads in the same mesh (e.g. the grass side overlay
         // drawn over the dirt side) must let the later quad win, or they z-fight.
@@ -280,6 +298,7 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         frame.translucentPipeline = pipelines[2];
         frame.mergedTranslucentPipeline = pipelines[3];
         frame.tileCopyPipeline = tileCopyPipeline;
+        frame.fabulousPipeline = fabulousPipeline;
         frame.worldRenderer = [[MMCWorldRenderer alloc] initWithDevice:device library:library];
         frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
 
@@ -335,7 +354,7 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
                                                                                        width:(NSUInteger)width
                                                                                       height:(NSUInteger)height
                                                                                    mipmapped:NO];
-        dd.usage = MTLTextureUsageRenderTarget;
+        dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;   // read by the Fabulous merge
         dd.storageMode = MTLStorageModePrivate;
         id<MTLTexture> depth = [frame.device newTextureWithDescriptor:dd];
         if (depth == nil) {
@@ -443,6 +462,8 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
         scratch.label = @"metalmc depth out scratch (final pass)";
         frame.depthOutScratch = scratch;
 
+        frame.layerColors = nil;   // Fabulous layers are made again at the new size when needed
+        frame.layerDepths = nil;
         frame.depth = depth;
         frame.width = (NSUInteger)width;
         frame.height = (NSUInteger)height;
@@ -776,6 +797,136 @@ static NSString *encodeWorld(MMCFrame *frame, MMCTarget *target, id<MTLRenderCom
                                     encoder:enc];
 }
 
+// Encodes the world draws in [from, to) of one Fabulous layer, in capture order (all of them if not Fabulous).
+static NSString *encodeWorldLayer(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc,
+                                  const MMCWorldDraw *world, jint from, jint to, uint32_t layer, BOOL fabulous,
+                                  id<MTLBuffer> staging) {
+    if (!fabulous) {
+        return encodeWorld(frame, target, enc, world, from, to, staging);
+    }
+    NSMutableData *selected = [NSMutableData data];
+    for (jint i = from; i < to; i++) {
+        if (world[i].layer == layer) {
+            [selected appendBytes:&world[i] length:sizeof(MMCWorldDraw)];
+        }
+    }
+    jint count = (jint)(selected.length / sizeof(MMCWorldDraw));
+    return count > 0 ? encodeWorld(frame, target, enc, selected.bytes, 0, count, staging) : nil;
+}
+
+static BOOL ensureFabulousLayers(MMCFrame *frame) {
+    if (frame.layerColors != nil) {
+        return YES;
+    }
+    NSMutableArray *colors = [NSMutableArray array];
+    NSMutableArray *depths = [NSMutableArray array];
+    for (int i = 0; i < MMC_LAYER_COUNT - 1; i++) {
+        MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                       width:frame.width
+                                                                                      height:frame.height
+                                                                                   mipmapped:NO];
+        cd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        cd.storageMode = MTLStorageModePrivate;
+        MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                       width:frame.width
+                                                                                      height:frame.height
+                                                                                   mipmapped:NO];
+        dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        dd.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> color = [frame.device newTextureWithDescriptor:cd];
+        id<MTLTexture> depth = [frame.device newTextureWithDescriptor:dd];
+        if (color == nil || depth == nil) {
+            return NO;
+        }
+        color.label = [NSString stringWithFormat:@"metalmc fabulous layer %d color", i + 1];
+        depth.label = [NSString stringWithFormat:@"metalmc fabulous layer %d depth", i + 1];
+        [colors addObject:color];
+        [depths addObject:depth];
+    }
+    frame.layerColors = colors;
+    frame.layerDepths = depths;
+    return YES;
+}
+
+// Fabulous graphics (milestone 8.7), after the main pass (whose depth must be stored): draws each non-empty
+// layer into its own color + depth image and merges them into target.color, far to near.
+// Like Minecraft, the translucent, item entity and particle layers start from the main layer's depth;
+// weather and clouds start empty. The translucent terrain (transDraws) goes first into the translucent layer.
+static NSString *encodeFabulous(MMCFrame *frame, MMCTarget *target, id<MTLCommandBuffer> cb,
+                                const MMCWorldDraw *world, jint worldCount, id<MTLBuffer> staging,
+                                const MMCDraw *transDraws, jint transCount, const float *uniforms) {
+    uint32_t active = transCount > 0 ? 1u : 0u;   // bit (layer - 1)
+    for (jint i = 0; i < worldCount; i++) {
+        if (world[i].layer > MMC_LAYER_MAIN && world[i].layer < MMC_LAYER_COUNT) {
+            active |= 1u << (world[i].layer - 1);
+        }
+    }
+    if (active == 0) {
+        return nil;
+    }
+    if (!ensureFabulousLayers(frame)) {
+        return @"could not allocate the Fabulous layer images";
+    }
+    id<MTLBlitCommandEncoder> blit = nil;
+    for (uint32_t layer = MMC_LAYER_TRANSLUCENT; layer <= MMC_LAYER_PARTICLES; layer++) {
+        if (active & (1u << (layer - 1))) {
+            if (blit == nil) {
+                blit = [cb blitCommandEncoder];
+            }
+            [blit copyFromTexture:frame.depth toTexture:frame.layerDepths[layer - 1]];
+        }
+    }
+    [blit endEncoding];
+
+    for (uint32_t layer = MMC_LAYER_TRANSLUCENT; layer < MMC_LAYER_COUNT; layer++) {
+        if (!(active & (1u << (layer - 1)))) {
+            continue;
+        }
+        BOOL startsFromMain = layer <= MMC_LAYER_PARTICLES;
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = frame.layerColors[layer - 1];
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[1].texture = frame.depthOutScratch;   // the pipelines' depth output: unused here
+        pass.colorAttachments[1].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[1].storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.texture = frame.layerDepths[layer - 1];
+        pass.depthAttachment.loadAction = startsFromMain ? MTLLoadActionLoad : MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = 1.0;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+        enc.label = [NSString stringWithFormat:@"metalmc fabulous layer %u", layer];
+        NSString *problem = nil;
+        if (layer == MMC_LAYER_TRANSLUCENT && transCount > 0) {
+            setTerrainState(frame, target, enc, uniforms);
+            encodeDraws(frame, enc, transDraws, transCount);
+        }
+        problem = encodeWorldLayer(frame, target, enc, world, 0, worldCount, layer, YES, staging);
+        [enc endEncoding];
+        if (problem != nil) {
+            return problem;
+        }
+    }
+
+    MTLRenderPassDescriptor *merge = [MTLRenderPassDescriptor renderPassDescriptor];
+    merge.colorAttachments[0].texture = target.color;
+    merge.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    merge.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:merge];
+    enc.label = @"metalmc fabulous merge";
+    [enc setRenderPipelineState:frame.fabulousPipeline];
+    [enc setFragmentTexture:frame.depth atIndex:0];
+    for (NSUInteger i = 0; i < frame.layerColors.count; i++) {
+        [enc setFragmentTexture:frame.layerColors[i] atIndex:1 + i];
+        [enc setFragmentTexture:frame.layerDepths[i] atIndex:6 + i];
+    }
+    [enc setFragmentBytes:&active length:sizeof(active) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    return nil;
+}
+
 // Reads the captured world draw records and copies their vertex data into a Metal buffer.
 static NSString *loadWorld(MMCFrame *frame, JNIEnv *env, jobject worldDraws, jint worldCount, jobject worldStaging,
                            jint stagingLength, const MMCWorldDraw **outWorld, id<MTLBuffer> *outStaging) {
@@ -928,7 +1079,7 @@ static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMo
                            jobject drawList, jint drawCount,
                            jint opaqueDrawCount, jobject worldDraws, jint worldCount, jint worldBeforeTerrain,
                            jint worldBeforeTranslucent, jobject worldStaging, jint stagingLength, jboolean finalPass,
-                           jfloatArray timings, uint64_t tStart) {
+                           jboolean fabulous, jfloatArray timings, uint64_t tStart) {
     uint64_t tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     dispatch_group_wait(frame.terrainGroup, DISPATCH_TIME_FOREVER);
     uint64_t waitedWorker = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait;
@@ -952,23 +1103,33 @@ static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMo
         jint beforeTrans = MAX(before, MIN(worldBeforeTranslucent, worldCount));
         jint opaque = MAX(0, MIN(opaqueDrawCount, drawCount));
         id<MTLRenderCommandEncoder> enc = [parallel renderCommandEncoder];
-        problem = encodeWorld(frame, target, enc, world, before, beforeTrans, staging);
-        if (problem == nil && drawCount > opaque) {
-            // Same uniforms as the opaque terrain: the camera is captured again at TRANSLUCENT but unchanged.
-            float frameUniforms[28];
-            (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
+        problem = encodeWorldLayer(frame, target, enc, world, before, beforeTrans, MMC_LAYER_MAIN, fabulous, staging);
+        // Same uniforms as the opaque terrain: the camera is captured again at TRANSLUCENT but unchanged.
+        float frameUniforms[28];
+        (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
+        if (problem == nil && drawCount > opaque && !fabulous) {
             setTerrainState(frame, target, enc, frameUniforms);
             encodeDraws(frame, enc, draws + opaque, drawCount - opaque);
         }
         if (problem == nil) {
-            problem = encodeWorld(frame, target, enc, world, beforeTrans, worldCount, staging);
+            problem = encodeWorldLayer(frame, target, enc, world, beforeTrans, worldCount, MMC_LAYER_MAIN, fabulous,
+                                       staging);
         }
         [enc endEncoding];
+        MTLStoreAction store = finalPass ? MTLStoreActionDontCare : MTLStoreActionStore;
+        [parallel setColorStoreAction:store atIndex:1];
+        [parallel setDepthStoreAction:fabulous ? MTLStoreActionStore : store];   // Fabulous layers read it
+        [parallel endEncoding];
+        if (problem == nil && fabulous) {
+            problem = encodeFabulous(frame, target, cb, world, worldCount, staging, draws + opaque,
+                                     drawCount - opaque, frameUniforms);
+        }
+    } else {
+        MTLStoreAction store = finalPass ? MTLStoreActionDontCare : MTLStoreActionStore;
+        [parallel setColorStoreAction:store atIndex:1];
+        [parallel setDepthStoreAction:store];
+        [parallel endEncoding];
     }
-    MTLStoreAction store = finalPass ? MTLStoreActionDontCare : MTLStoreActionStore;
-    [parallel setColorStoreAction:store atIndex:1];
-    [parallel setDepthStoreAction:store];
-    [parallel endEncoding];
     if (problem != nil) {
         return mmc_jstring(env, problem);
     }
@@ -994,6 +1155,8 @@ static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMo
 //   clearColor: 4 floats; alpha 1 when Metal draws the whole background (sky captured), else 0
 //   finalPass: nothing after this pass needs the world's depth in OpenGL (end of the level): depthOut is
 //             not written and the depth buffer not stored; only the color image is valid
+//   fabulous: Fabulous graphics (milestone 8.7): world draws carry a layer; only MAIN ones (and no translucent
+//             terrain) go into the main pass, the other layers are drawn and merged after it (encodeFabulous)
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
 // Returns null on success or an error message.
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
@@ -1003,7 +1166,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
                                                          jint worldBeforeTerrain, jint worldBeforeTranslucent,
                                                          jobject worldStaging, jint stagingLength,
                                                          jfloatArray clearColor, jboolean finalPass,
-                                                         jfloatArray timings) {
+                                                         jboolean fabulous, jfloatArray timings) {
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
@@ -1011,7 +1174,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
             if (frame.pendingIndex == index) {
                 return finishEarly(env, frame, index, syncMode, uniforms, drawList, drawCount, opaqueDrawCount,
                                    worldDraws, worldCount, worldBeforeTerrain, worldBeforeTranslucent, worldStaging,
-                                   stagingLength, finalPass, timings, tStart);
+                                   stagingLength, finalPass, fabulous, timings, tStart);
             }
             abandonEarly(frame);
         }
@@ -1070,7 +1233,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         pass.depthAttachment.texture = frame.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1.0;
-        pass.depthAttachment.storeAction = keepDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
+        pass.depthAttachment.storeAction = keepDepth || fabulous ? MTLStoreActionStore : MTLStoreActionDontCare;
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc terrain";
@@ -1081,20 +1244,26 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         jint before = MAX(0, MIN(worldBeforeTerrain, worldCount));
         jint beforeTrans = MAX(before, MIN(worldBeforeTranslucent, worldCount));
         jint opaque = MAX(0, MIN(opaqueDrawCount, drawCount));
-        NSString *worldError = encodeWorld(frame, target, enc, world, 0, before, staging);
+        NSString *worldError = encodeWorldLayer(frame, target, enc, world, 0, before, MMC_LAYER_MAIN, fabulous, staging);
         if (worldError == nil) {
             setTerrainState(frame, target, enc, frameUniforms);
             encodeDraws(frame, enc, draws, opaque);
-            worldError = encodeWorld(frame, target, enc, world, before, beforeTrans, staging);
+            worldError = encodeWorldLayer(frame, target, enc, world, before, beforeTrans, MMC_LAYER_MAIN, fabulous,
+                                          staging);
         }
-        if (worldError == nil && drawCount > opaque) {
+        if (worldError == nil && drawCount > opaque && !fabulous) {
             setTerrainState(frame, target, enc, frameUniforms);
             encodeDraws(frame, enc, draws + opaque, drawCount - opaque);
         }
         if (worldError == nil) {
-            worldError = encodeWorld(frame, target, enc, world, beforeTrans, worldCount, staging);
+            worldError = encodeWorldLayer(frame, target, enc, world, beforeTrans, worldCount, MMC_LAYER_MAIN, fabulous,
+                                          staging);
         }
         [enc endEncoding];
+        if (worldError == nil && fabulous) {
+            worldError = encodeFabulous(frame, target, cb, world, worldCount, staging, draws + opaque,
+                                        drawCount - opaque, frameUniforms);
+        }
         if (worldError != nil) {
             return mmc_jstring(env, worldError);
         }

@@ -3,6 +3,7 @@ package dev.tz4i.metalmc.render;
 import java.util.Arrays;
 
 import dev.tz4i.metalmc.terrain.MetalTerrain;
+import dev.tz4i.metalmc.world.FabulousLayers;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -101,6 +102,7 @@ public final class StatsHud {
 						MetalTerrain.debugMode().label()) : "",
 				metal ? String.format("world: %d draws in Metal | OpenGL from: %s",
 						MetalOverlay.lastWorldDrawCount(), MetalOverlay.lastFlushReason()) : "",
+				metal && FabulousLayers.lastSummary() != null ? "fabulous layers: " + FabulousLayers.lastSummary() : "",
 		};
 
 		Font font = mc.font;

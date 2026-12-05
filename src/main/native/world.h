@@ -62,6 +62,17 @@ enum {
     MMC_WORLD_BLOCK_ATLAS = 1 << 8,     // texture 0 is the block atlas: use the terrain's Metal atlas (mipmapped)
 };
 
+// Fabulous graphics: the world layers Minecraft keeps in separate framebuffers (milestone 8.7).
+enum {
+    MMC_LAYER_MAIN = 0,
+    MMC_LAYER_TRANSLUCENT = 1,
+    MMC_LAYER_ITEM_ENTITY = 2,
+    MMC_LAYER_PARTICLES = 3,
+    MMC_LAYER_WEATHER = 4,
+    MMC_LAYER_CLOUDS = 5,
+    MMC_LAYER_COUNT = 6,
+};
+
 // One captured draw. Must match WorldCapture.DRAW_STRIDE and its field offsets in Java.
 // Bytes 64..319 are passed to the shaders as WorldUniforms (world.metal).
 typedef struct {
@@ -98,7 +109,8 @@ typedef struct {
     uint32_t indexCount;       // 348
     uint32_t indexType;        // 352  0 = generated (by mode), 1 = uint16, 2 = uint32 (triangles; sorted quads)
     float lineWidth;           // 356  RenderSystem shader line width (LINES program)
-    uint32_t padding2[6];      // 360
+    uint32_t layer;            // 360  Fabulous graphics layer (MMC_LAYER_*); always 0 otherwise
+    uint32_t padding2[5];      // 364
 } MMCWorldDraw;
 _Static_assert(sizeof(MMCWorldDraw) == 384, "MMCWorldDraw must be 384 bytes");
 

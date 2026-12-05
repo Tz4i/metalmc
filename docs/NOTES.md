@@ -406,7 +406,26 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   and the GL driver's own cost at blitToScreen seem to be what's left. Metal = ~84% of Sodium by frame time.
   Removed again (not committed in code; only this note).
 
+- 8.7 Fabulous graphics in Metal (2026-12-05), user-verified ("looks good"):
+  - Minecraft 1.20.1 Fabulous: six framebuffers (main, translucent, itemEntity [also lines], particles, weather
+    [+ world border, lightning], clouds), merged by the "transparency" post effect (per pixel: layers sorted far to
+    near by their depth, premultiplied "over"). Translucent/itemEntity/particles get a copy of the main depth;
+    weather/clouds start with empty depth.
+  - Captured draws record their layer (MMCWorldDraw byte 360) from the bound draw framebuffer
+    (`world/FabulousLayers`). While Metal takes the frame, OpenGL's layer clears, depth copies and the merge
+    (PostChain.process of LevelRenderer.transparencyChain) are skipped (`RenderTargetFabulousMixin`,
+    `PostChainFabulousMixin`). Native: main pass = MAIN draws only (translucent terrain not merged into it), then
+    one pass per non-empty layer (BGRA8 + Depth32 private images, depth blitted from main for the first three),
+    then `fabulous_fragment` (fabulous.metal, reads the main color via framebuffer fetch) merges into the target.
+  - Fallback (an uncaptured draw mid-frame): Metal merges what it has into the main image + depth, then the
+    skipped clears/depth copies are replayed, and OpenGL draws and merges the rest itself.
+  - FPS (lake spot, day, Fabulous): Metal 220 FPS / 4.55 ms vs OpenGL 176 FPS / 5.64 ms -> Metal ~25% FASTER.
+    Metal GPU 4.23 ms (was 1.74 without Fabulous): the layer images cost memory bandwidth (5 x color+depth at
+    2560x1440 = ~150 MB of textures, allocated on the first Fabulous frame). ABI 22.
+
 ## Next step
+- Fabulous GPU cost: keep the layers in tile memory (one render pass, layer depth tested in the shader) instead
+  of separate images; skip storing main depth on final passes when no layer needs it.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).
 - Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).
