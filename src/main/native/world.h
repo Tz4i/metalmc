@@ -25,7 +25,8 @@ enum {
     MMC_WORLD_PROGRAM_PARTICLE = 14,              // PARTICLE format (POSITION_TEX_COLOR_LIGHTMAP)
     MMC_WORLD_PROGRAM_CLOUDS = 15,                // position_tex_color_normal (vanilla clouds)
     MMC_WORLD_PROGRAM_SODIUM_CLOUDS = 16,         // Sodium's "clouds" shader (POSITION_COLOR)
-    MMC_WORLD_PROGRAM_COUNT = 17,
+    MMC_WORLD_PROGRAM_CRUMBLING = 17,             // block breaking overlay (BLOCK format)
+    MMC_WORLD_PROGRAM_COUNT = 18,
 };
 
 enum {
@@ -38,7 +39,8 @@ enum {
     MMC_WORLD_FORMAT_POSITION_COLOR_NORMAL = 6,
     MMC_WORLD_FORMAT_PARTICLE = 7,
     MMC_WORLD_FORMAT_POSITION_TEX_COLOR_NORMAL = 8,
-    MMC_WORLD_FORMAT_COUNT = 9,                   // at most 16 (4 bits of the pipeline cache key)
+    MMC_WORLD_FORMAT_BLOCK = 9,
+    MMC_WORLD_FORMAT_COUNT = 10,                   // at most 16 (4 bits of the pipeline cache key)
 };
 
 enum {

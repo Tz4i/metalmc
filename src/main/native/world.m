@@ -77,6 +77,7 @@ static NSString *const kFragmentFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"text_fragment",
     @"clouds_fragment",
     @"sodium_clouds_fragment",
+    @"world_position_tex_color_fragment",
 };
 
 static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
@@ -90,6 +91,7 @@ static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"particle_vertex",
     @"world_vertex",
     @"sodium_clouds_vertex",
+    @"world_vertex",
 };
 
 // Which shader attributes each program's vertex function reads (bit i = attribute i:
@@ -103,6 +105,7 @@ static const uint32_t kProgramAttributes[MMC_WORLD_PROGRAM_COUNT] = {
     0x17,
     0x07,
     0x03,
+    0x07,
 };
 
 // Vertex layouts: { stride, color, uv0, uv1, uv2, normal } byte offsets (-1 = not in this format);
@@ -117,6 +120,7 @@ static const int kFormats[MMC_WORLD_FORMAT_COUNT][6] = {
     { 20, 12, -1, -1, -1, 16 },   // POSITION_COLOR_NORMAL (+ 1 byte padding)
     { 28, 20, 12, -1, 24, -1 },   // PARTICLE (POSITION_TEX_COLOR_LIGHTMAP)
     { 28, 20, 12, -1, -1, 24 },   // POSITION_TEX_COLOR_NORMAL (+ 1 byte padding)
+    { 32, 12, 16, -1, 24, 28 },   // BLOCK (+ 1 byte padding)
 };
 
 // Constant defaults for attributes a layout does not have (bound at buffer index 3).

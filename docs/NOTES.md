@@ -354,7 +354,12 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     ADD and restores both. Lesson: the composite can land in the middle of any draw's state setup.
   - Pipeline cache key: program moved to bits 32+ (more than 16 programs now).
 
+- 8.3b block breaking (2026-12-05), user-verified (cracks look like OpenGL; HUD stays `end of frame` and
+  `translucent in main pass` while mining): rendertype_crumbling = program 17 (world_vertex +
+  position_tex_color fragment, same math), BLOCK format 9. Its blend (DST_COLOR/SRC_COLOR from the render type)
+  and polygon offset come through the usual GL state capture.
+
 ## Next step
-- Check what still reaches OpenGL sometimes: block breaking (crumbling), world border, glowing-entity outlines
-  (separate target, stays OpenGL), debug renderers; census (N) while doing each.
+- Still OpenGL sometimes (census N to confirm): world border, debug renderers (F3 chunk borders, etc.),
+  glowing-entity outlines (separate target, stays OpenGL by design).
 - Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).

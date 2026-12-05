@@ -25,12 +25,14 @@ final class WorldFormats {
 	static final int PROGRAM_PARTICLE = 14;
 	static final int PROGRAM_CLOUDS = 15;
 	static final int PROGRAM_SODIUM_CLOUDS = 16;
+	static final int PROGRAM_CRUMBLING = 17;
 
 	static final int FORMAT_NEW_ENTITY = 4;
 	static final int FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5;
 	static final int FORMAT_POSITION_COLOR_NORMAL = 6;
 	static final int FORMAT_PARTICLE = 7;
 	static final int FORMAT_POSITION_TEX_COLOR_NORMAL = 8;
+	static final int FORMAT_BLOCK = 9;
 
 	private WorldFormats() {
 	}
@@ -46,6 +48,7 @@ final class WorldFormats {
 		if (format == DefaultVertexFormat.POSITION_COLOR_NORMAL) return FORMAT_POSITION_COLOR_NORMAL;
 		if (format == DefaultVertexFormat.PARTICLE) return FORMAT_PARTICLE;
 		if (format == DefaultVertexFormat.POSITION_TEX_COLOR_NORMAL) return FORMAT_POSITION_TEX_COLOR_NORMAL;
+		if (format == DefaultVertexFormat.BLOCK) return FORMAT_BLOCK;
 		return -1;
 	}
 
@@ -69,6 +72,7 @@ final class WorldFormats {
 		if (program == PROGRAM_PARTICLE) return FORMAT_PARTICLE;
 		if (program == PROGRAM_CLOUDS) return FORMAT_POSITION_TEX_COLOR_NORMAL;
 		if (program == PROGRAM_SODIUM_CLOUDS) return PROGRAM_POSITION_COLOR;   // POSITION_COLOR format
+		if (program == PROGRAM_CRUMBLING) return FORMAT_BLOCK;
 		return program == PROGRAM_TEXT ? FORMAT_POSITION_COLOR_TEX_LIGHTMAP : FORMAT_NEW_ENTITY;
 	}
 
@@ -111,6 +115,8 @@ final class WorldFormats {
 		if (shader == GameRenderer.getRendertypeLinesShader()) return PROGRAM_LINES;
 		if (shader == GameRenderer.getParticleShader()) return PROGRAM_PARTICLE;
 		if (shader == GameRenderer.getPositionTexColorNormalShader()) return PROGRAM_CLOUDS;
+		// Same math as position_tex_color (texture x vertex color, alpha test 0.1, x shader color).
+		if (shader == GameRenderer.getRendertypeCrumblingShader()) return PROGRAM_CRUMBLING;
 		// Sodium's own cloud shader (not reachable through GameRenderer): it is the only core shader named so.
 		if ("clouds".equals(shader.getName())) return PROGRAM_SODIUM_CLOUDS;
 		if (shader == GameRenderer.getPositionShader()) return PROGRAM_POSITION;
