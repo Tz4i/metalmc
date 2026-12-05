@@ -101,6 +101,15 @@ final class GlComposite {
 	 */
 	void draw(int colorTexture, int depthTexture, float opacity, int[] scissor, int tileMaskTexture, boolean replace,
 			boolean withDepth) {
+		draw(colorTexture, depthTexture, opacity, scissor, tileMaskTexture, replace, withDepth, false);
+	}
+
+	/**
+	 * With {@code blendAlpha} the framebuffer's alpha is blended too (premultiplied "over") instead of kept:
+	 * for Fabulous graphics' translucent layer, which starts transparent and must end up with the layer's alpha.
+	 */
+	void draw(int colorTexture, int depthTexture, float opacity, int[] scissor, int tileMaskTexture, boolean replace,
+			boolean withDepth, boolean blendAlpha) {
 		// Save state that Minecraft does not track (or tracks by "last value set").
 		int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
 		int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
@@ -143,7 +152,8 @@ final class GlComposite {
 		GlStateManager._colorMask(true, true, true, true);
 		GlStateManager._blendEquation(GL14.GL_FUNC_ADD);
 		// Premultiplied color (or plain overwrite in replace mode); keep the framebuffer's alpha channel untouched.
-		GlStateManager._blendFuncSeparate(GL11.GL_ONE, replace ? GL11.GL_ZERO : GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ZERO, GL11.GL_ONE);
+		GlStateManager._blendFuncSeparate(GL11.GL_ONE, replace ? GL11.GL_ZERO : GL11.GL_ONE_MINUS_SRC_ALPHA,
+				blendAlpha ? GL11.GL_ONE : GL11.GL_ZERO, blendAlpha ? GL11.GL_ONE_MINUS_SRC_ALPHA : GL11.GL_ONE);
 
 		boolean prevScissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
 		int[] prevScissorBox = new int[4];

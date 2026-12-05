@@ -117,8 +117,21 @@ _Static_assert(sizeof(MMCWorldDraw) == 384, "MMCWorldDraw must be 384 bytes");
 #define MMC_WORLD_UNIFORMS_OFFSET 64
 #define MMC_WORLD_UNIFORMS_SIZE 256
 
+// Fabulous layers on-chip (milestone 8.8): render passes with 6 more color attachments (2..7, RG32Uint) that
+// the world shaders never write. Pipelines must declare them; MMCSetSlotAttachments does.
+#define MMC_FABULOUS_SLOT_COUNT 6
+#define MMC_FABULOUS_SLOT_FORMAT MTLPixelFormatRG32Uint
+static inline void MMCSetSlotAttachments(MTLRenderPipelineDescriptor *desc) {
+    for (int i = 0; i < MMC_FABULOUS_SLOT_COUNT; i++) {
+        desc.colorAttachments[2 + i].pixelFormat = MMC_FABULOUS_SLOT_FORMAT;
+        desc.colorAttachments[2 + i].writeMask = MTLColorWriteMaskNone;
+    }
+}
+
 @interface MMCWorldRenderer : NSObject
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library;
+// The render pass the next encodeDraws goes into has the Fabulous slot attachments.
+@property(nonatomic) BOOL slotLayout;
 // Encodes the draws into `enc`. Returns nil or an error message.
 // `lightmap` and `blockAtlas` are this frame's Metal copies, used by draws flagged FRAME_LIGHTMAP / BLOCK_ATLAS.
 - (NSString *)encodeDraws:(const MMCWorldDraw *)draws count:(int)count staging:(id<MTLBuffer>)staging

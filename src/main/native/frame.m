@@ -143,6 +143,15 @@ static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.meta
 @property(nonatomic, strong) NSArray<id<MTLTexture>> *layerColors;
 @property(nonatomic, strong) NSArray<id<MTLTexture>> *layerDepths;
 @property(nonatomic, strong) id<MTLRenderPipelineState> fabulousPipeline;
+// Fabulous layers on-chip (milestone 8.8): passes with the slot attachments 2..7 (memoryless, never in memory),
+// the terrain pipelines for such passes, and the pipelines that save a layer into slot i / merge the slots.
+@property(nonatomic, strong) NSArray<id<MTLTexture>> *slotTextures;
+@property(nonatomic, strong) NSArray<id<MTLRenderPipelineState>> *slotTerrainPipelines;   // by terrain pass
+@property(nonatomic, strong) NSArray<id<MTLRenderPipelineState>> *stashPipelines;         // by layer
+@property(nonatomic, strong) id<MTLRenderPipelineState> slotsMergePipeline;
+@property(nonatomic, strong) id<MTLDepthStencilState> alwaysWriteDepth;
+@property(nonatomic, strong) id<MTLDepthStencilState> alwaysNoDepth;
+@property(nonatomic) BOOL pendingSlots;   // the early pass was begun with the slot attachments
 @end
 
 @implementation MMCFrame
@@ -213,12 +222,14 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         //   0 solid: no alpha test (keeps hidden surface removal), 1 cutout: alpha test,
         //   2 translucent: premultiplied output with alpha blending, tested against OpenGL's depth (separate pass),
         //   3 translucent drawn inside the main pass (no OpenGL depth to test against).
-        id<MTLRenderPipelineState> pipelines[4] = { nil, nil, nil, nil };
+        //   4..7 the same for render passes with the Fabulous slot attachments.
+        id<MTLRenderPipelineState> pipelines[8] = { nil };
         static NSString *const labels[4] = {
             @"metalmc terrain solid", @"metalmc terrain cutout", @"metalmc terrain translucent",
             @"metalmc terrain translucent (merged)",
         };
-        for (int variant = 0; variant < 4; variant++) {
+        for (int index = 0; index < 8; index++) {
+            int variant = index & 3;
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             bool alphaTest = variant == 1;
             bool translucent = variant >= 2;
@@ -228,7 +239,7 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
             [constants setConstantValue:&glDepthTest type:MTLDataTypeBool atIndex:2];
 
             MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-            desc.label = labels[variant];
+            desc.label = index < 4 ? labels[variant] : [labels[variant] stringByAppendingString:@" (slots)"];
             desc.vertexFunction = [library newFunctionWithName:@"terrain_vertex"];
             desc.fragmentFunction = [library newFunctionWithName:@"terrain_fragment" constantValues:constants error:&error];
             if (desc.vertexFunction == nil || desc.fragmentFunction == nil) {
@@ -250,8 +261,11 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
                 c.sourceAlphaBlendFactor = MTLBlendFactorOne;
                 c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
             }
-            pipelines[variant] = [device newRenderPipelineStateWithDescriptor:desc error:&error];
-            if (pipelines[variant] == nil) {
+            if (index >= 4) {
+                MMCSetSlotAttachments(desc);
+            }
+            pipelines[index] = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+            if (pipelines[index] == nil) {
                 mmc_throw(env, [NSString stringWithFormat:@"Metal pipeline creation failed: %@", error.localizedDescription]);
                 return 0;
             }
@@ -283,6 +297,42 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
             return 0;
         }
 
+        NSMutableArray<id<MTLRenderPipelineState>> *stashPipelines = [NSMutableArray array];
+        id<MTLRenderPipelineState> slotsMergePipeline = nil;
+        for (int slot = 0; slot <= MMC_FABULOUS_SLOT_COUNT; slot++) {
+            BOOL merge = slot == MMC_FABULOUS_SLOT_COUNT;
+            MTLRenderPipelineDescriptor *sd = [MTLRenderPipelineDescriptor new];
+            sd.label = merge ? @"metalmc fabulous merge (slots)" : [NSString stringWithFormat:@"metalmc fabulous save %d", slot];
+            sd.vertexFunction = [library newFunctionWithName:@"fabulous_vertex"];
+            sd.fragmentFunction = [library newFunctionWithName:merge ? @"fabulous_slots_merge" : @"fabulous_stash"];
+            sd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            sd.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
+            sd.colorAttachments[1].writeMask = merge ? MTLColorWriteMaskNone : MTLColorWriteMaskRed;
+            sd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            MMCSetSlotAttachments(sd);
+            if (!merge) {
+                sd.colorAttachments[2 + slot].writeMask = MTLColorWriteMaskAll;
+            }
+            id<MTLRenderPipelineState> state = (sd.vertexFunction && sd.fragmentFunction)
+                ? [device newRenderPipelineStateWithDescriptor:sd error:&error] : nil;
+            if (state == nil) {
+                mmc_throw(env, [NSString stringWithFormat:@"Metal Fabulous slot pipeline failed: %@",
+                                error ? error.localizedDescription : @"fabulous slot functions not found"]);
+                return 0;
+            }
+            if (merge) {
+                slotsMergePipeline = state;
+            } else {
+                [stashPipelines addObject:state];
+            }
+        }
+        MTLDepthStencilDescriptor *always = [MTLDepthStencilDescriptor new];
+        always.depthCompareFunction = MTLCompareFunctionAlways;
+        always.depthWriteEnabled = YES;
+        id<MTLDepthStencilState> alwaysWriteDepth = [device newDepthStencilStateWithDescriptor:always];
+        always.depthWriteEnabled = NO;
+        id<MTLDepthStencilState> alwaysNoDepth = [device newDepthStencilStateWithDescriptor:always];
+
         MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
         // LessEqual like Minecraft's GL_LEQUAL: coplanar quads in the same mesh (e.g. the grass side overlay
         // drawn over the dirt side) must let the later quad win, or they z-fight.
@@ -299,6 +349,11 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         frame.mergedTranslucentPipeline = pipelines[3];
         frame.tileCopyPipeline = tileCopyPipeline;
         frame.fabulousPipeline = fabulousPipeline;
+        frame.slotTerrainPipelines = @[ pipelines[4], pipelines[5], pipelines[6], pipelines[7] ];
+        frame.stashPipelines = stashPipelines;
+        frame.slotsMergePipeline = slotsMergePipeline;
+        frame.alwaysWriteDepth = alwaysWriteDepth;
+        frame.alwaysNoDepth = alwaysNoDepth;
         frame.worldRenderer = [[MMCWorldRenderer alloc] initWithDevice:device library:library];
         frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
 
@@ -462,6 +517,24 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameResize)(JNIEnv *env, jclass cls, jlong 
         scratch.label = @"metalmc depth out scratch (final pass)";
         frame.depthOutScratch = scratch;
 
+        // Fabulous slots: on-chip only. Without memoryless support the layers go to images instead (nil).
+        NSMutableArray<id<MTLTexture>> *slots = [NSMutableArray array];
+        MTLTextureDescriptor *slotDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MMC_FABULOUS_SLOT_FORMAT
+                                                                                            width:(NSUInteger)width
+                                                                                           height:(NSUInteger)height
+                                                                                        mipmapped:NO];
+        slotDesc.usage = MTLTextureUsageRenderTarget;
+        slotDesc.storageMode = MTLStorageModeMemoryless;
+        for (int i = 0; i < MMC_FABULOUS_SLOT_COUNT; i++) {
+            id<MTLTexture> slot = [frame.device newTextureWithDescriptor:slotDesc];
+            if (slot == nil) {
+                slots = nil;
+                break;
+            }
+            slot.label = [NSString stringWithFormat:@"metalmc fabulous slot %d (on-chip)", i];
+            [slots addObject:slot];
+        }
+        frame.slotTextures = slots;
         frame.layerColors = nil;   // Fabulous layers are made again at the new size when needed
         frame.layerDepths = nil;
         frame.depth = depth;
@@ -653,7 +726,10 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadLightmap)(JNIEnv *env, jclass cls
     }
 }
 
-static id<MTLRenderPipelineState> pipelineForPass(MMCFrame *frame, uint32_t pass) {
+static id<MTLRenderPipelineState> pipelineForPass(MMCFrame *frame, uint32_t pass, BOOL slots) {
+    if (slots) {
+        return frame.slotTerrainPipelines[MIN(pass, 3u)];
+    }
     switch (pass) {
         case 0: return frame.solidPipeline;
         case 1: return frame.cutoutPipeline;
@@ -684,7 +760,7 @@ static void setTerrainState(MMCFrame *frame, MMCTarget *target, id<MTLRenderComm
 
 // Encodes the draw list, switching pipelines when the pass changes (draws are sorted by pass).
 static void encodeDrawsWith(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount,
-                            id<MTLBuffer> quadIndices) {
+                            id<MTLBuffer> quadIndices, BOOL slots) {
     uint32_t currentPass = UINT32_MAX;
     for (jint i = 0; i < drawCount; i++) {
         const MMCDraw *d = &draws[i];
@@ -693,7 +769,7 @@ static void encodeDrawsWith(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, co
         }
         if (d->pass != currentPass) {
             currentPass = d->pass;
-            [enc setRenderPipelineState:pipelineForPass(frame, currentPass)];
+            [enc setRenderPipelineState:pipelineForPass(frame, currentPass, slots)];
         }
         id<MTLBuffer> vertices = (__bridge id<MTLBuffer>)(void *)(uintptr_t)d->buffer;
         [enc setVertexBuffer:vertices offset:(NSUInteger)d->firstVertex * kVertexStride atIndex:0];
@@ -706,8 +782,9 @@ static void encodeDrawsWith(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, co
     }
 }
 
-static void encodeDraws(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount) {
-    encodeDrawsWith(frame, enc, draws, drawCount, frame.quadIndices);
+static void encodeDraws(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, const MMCDraw *draws, jint drawCount,
+                        BOOL slots) {
+    encodeDrawsWith(frame, enc, draws, drawCount, frame.quadIndices, slots);
 }
 
 // Common checks for the draw functions. Returns an error message or nil.
@@ -786,10 +863,11 @@ static NSString *commitAndWait(MMCFrame *frame, id<MTLCommandBuffer> cb, jint sy
 
 // Encodes the captured world draws [from, to). Returns nil or an error message.
 static NSString *encodeWorld(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc,
-                             const MMCWorldDraw *world, jint from, jint to, id<MTLBuffer> staging) {
+                             const MMCWorldDraw *world, jint from, jint to, BOOL slots, id<MTLBuffer> staging) {
     if (to <= from) {
         return nil;
     }
+    frame.worldRenderer.slotLayout = slots;
     return [frame.worldRenderer encodeDraws:world + from count:to - from staging:staging
                                 quadIndices:frame.quadIndices quadCapacity:frame.quadIndexCapacity
                                    lightmap:target.lightmap blockAtlas:frame.blockAtlas
@@ -800,9 +878,9 @@ static NSString *encodeWorld(MMCFrame *frame, MMCTarget *target, id<MTLRenderCom
 // Encodes the world draws in [from, to) of one Fabulous layer, in capture order (all of them if not Fabulous).
 static NSString *encodeWorldLayer(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc,
                                   const MMCWorldDraw *world, jint from, jint to, uint32_t layer, BOOL fabulous,
-                                  id<MTLBuffer> staging) {
+                                  BOOL slots, id<MTLBuffer> staging) {
     if (!fabulous) {
-        return encodeWorld(frame, target, enc, world, from, to, staging);
+        return encodeWorld(frame, target, enc, world, from, to, slots, staging);
     }
     NSMutableData *selected = [NSMutableData data];
     for (jint i = from; i < to; i++) {
@@ -811,7 +889,7 @@ static NSString *encodeWorldLayer(MMCFrame *frame, MMCTarget *target, id<MTLRend
         }
     }
     jint count = (jint)(selected.length / sizeof(MMCWorldDraw));
-    return count > 0 ? encodeWorld(frame, target, enc, selected.bytes, 0, count, staging) : nil;
+    return count > 0 ? encodeWorld(frame, target, enc, selected.bytes, 0, count, slots, staging) : nil;
 }
 
 static BOOL ensureFabulousLayers(MMCFrame *frame) {
@@ -852,15 +930,21 @@ static BOOL ensureFabulousLayers(MMCFrame *frame) {
 // layer into its own color + depth image and merges them into target.color, far to near.
 // Like Minecraft, the translucent, item entity and particle layers start from the main layer's depth;
 // weather and clouds start empty. The translucent terrain (transDraws) goes first into the translucent layer.
-static NSString *encodeFabulous(MMCFrame *frame, MMCTarget *target, id<MTLCommandBuffer> cb,
-                                const MMCWorldDraw *world, jint worldCount, id<MTLBuffer> staging,
-                                const MMCDraw *transDraws, jint transCount, const float *uniforms) {
-    uint32_t active = transCount > 0 ? 1u : 0u;   // bit (layer - 1)
+// The layers other than main that have something to draw: bit (layer - 1).
+static uint32_t activeFabulousLayers(const MMCWorldDraw *world, jint worldCount, jint transCount) {
+    uint32_t active = transCount > 0 ? 1u : 0u;
     for (jint i = 0; i < worldCount; i++) {
         if (world[i].layer > MMC_LAYER_MAIN && world[i].layer < MMC_LAYER_COUNT) {
             active |= 1u << (world[i].layer - 1);
         }
     }
+    return active;
+}
+
+static NSString *encodeFabulous(MMCFrame *frame, MMCTarget *target, id<MTLCommandBuffer> cb,
+                                const MMCWorldDraw *world, jint worldCount, id<MTLBuffer> staging,
+                                const MMCDraw *transDraws, jint transCount, const float *uniforms) {
+    uint32_t active = activeFabulousLayers(world, worldCount, transCount);
     if (active == 0) {
         return nil;
     }
@@ -900,9 +984,9 @@ static NSString *encodeFabulous(MMCFrame *frame, MMCTarget *target, id<MTLComman
         NSString *problem = nil;
         if (layer == MMC_LAYER_TRANSLUCENT && transCount > 0) {
             setTerrainState(frame, target, enc, uniforms);
-            encodeDraws(frame, enc, transDraws, transCount);
+            encodeDraws(frame, enc, transDraws, transCount, NO);
         }
-        problem = encodeWorldLayer(frame, target, enc, world, 0, worldCount, layer, YES, staging);
+        problem = encodeWorldLayer(frame, target, enc, world, 0, worldCount, layer, YES, NO, staging);
         [enc endEncoding];
         if (problem != nil) {
             return problem;
@@ -924,6 +1008,66 @@ static NSString *encodeFabulous(MMCFrame *frame, MMCTarget *target, id<MTLComman
     [enc setFragmentBytes:&active length:sizeof(active) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
+    return nil;
+}
+
+// Fabulous layers on-chip: can this frame use a pass with the slot attachments?
+static BOOL slotsAvailable(MMCFrame *frame) {
+    return frame.slotTextures.count == MMC_FABULOUS_SLOT_COUNT && frame.stashPipelines.count == MMC_FABULOUS_SLOT_COUNT;
+}
+
+static void addSlotAttachments(MMCFrame *frame, MTLRenderPassDescriptor *pass) {
+    for (int i = 0; i < MMC_FABULOUS_SLOT_COUNT; i++) {
+        pass.colorAttachments[2 + i].texture = frame.slotTextures[i];
+        pass.colorAttachments[2 + i].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[2 + i].storeAction = MTLStoreActionDontCare;
+    }
+}
+
+// Saves the layer in attachments 0/1 into its slot and readies them for the next layer (fabulous_stash).
+static void encodeStash(MMCFrame *frame, id<MTLRenderCommandEncoder> enc, uint32_t savedLayer, BOOL nextStartsEmpty) {
+    uint32_t params[2] = { savedLayer == MMC_LAYER_MAIN ? 1u : 0u, nextStartsEmpty ? 1u : 0u };
+    [enc setRenderPipelineState:frame.stashPipelines[savedLayer]];
+    [enc setDepthStencilState:frame.alwaysWriteDepth];
+    [enc setCullMode:MTLCullModeNone];
+    [enc setDepthBias:0 slopeScale:0 clamp:0];
+    [enc setFragmentBytes:params length:sizeof(params) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
+// Fabulous graphics with the layers on-chip (milestone 8.8), at the end of the main pass (which has the slot
+// attachments): the main layer is saved into slot 0, then each non-empty layer is drawn in attachments 0/1
+// and the depth buffer, starting from transparent black and the main depth (translucent, item entities,
+// particles) or empty depth (weather, clouds) like Minecraft's layer targets, and saved into its slot. Finally
+// attachment 1 and the depth buffer get the main depth back and the slots are merged into attachment 0.
+static NSString *encodeFabulousSlots(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc,
+                                     const MMCWorldDraw *world, jint worldCount, id<MTLBuffer> staging,
+                                     const MMCDraw *transDraws, jint transCount, const float *uniforms) {
+    uint32_t active = activeFabulousLayers(world, worldCount, transCount);
+    if (active == 0) {
+        return nil;
+    }
+    uint32_t current = MMC_LAYER_MAIN;
+    for (uint32_t layer = MMC_LAYER_TRANSLUCENT; layer < MMC_LAYER_COUNT; layer++) {
+        if (!(active & (1u << (layer - 1)))) {
+            continue;
+        }
+        encodeStash(frame, enc, current, layer >= MMC_LAYER_WEATHER);
+        if (layer == MMC_LAYER_TRANSLUCENT && transCount > 0) {
+            setTerrainState(frame, target, enc, uniforms);
+            encodeDraws(frame, enc, transDraws, transCount, YES);
+        }
+        NSString *problem = encodeWorldLayer(frame, target, enc, world, 0, worldCount, layer, YES, YES, staging);
+        if (problem != nil) {
+            return problem;
+        }
+        current = layer;
+    }
+    encodeStash(frame, enc, current, NO);
+    [enc setRenderPipelineState:frame.slotsMergePipeline];
+    [enc setDepthStencilState:frame.alwaysNoDepth];
+    [enc setFragmentBytes:&active length:sizeof(active) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     return nil;
 }
 
@@ -986,7 +1130,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameBeginTerrain)(JNIEnv *env, jclass cl
                                                           jfloatArray uniforms, jobject drawList, jint opaqueDrawCount,
                                                           jobject worldDraws, jint worldBeforeTerrain,
                                                           jobject worldStaging, jint stagingLength,
-                                                          jfloatArray clearColor) {
+                                                          jfloatArray clearColor, jint fabulousMode) {
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
@@ -1033,6 +1177,10 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameBeginTerrain)(JNIEnv *env, jclass cl
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1.0;
         pass.depthAttachment.storeAction = MTLStoreActionUnknown;
+        BOOL slots = fabulousMode == 2 && slotsAvailable(frame);
+        if (slots) {
+            addSlotAttachments(frame, pass);
+        }
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc world";
@@ -1040,7 +1188,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameBeginTerrain)(JNIEnv *env, jclass cl
         id<MTLParallelRenderCommandEncoder> parallel = [cb parallelRenderCommandEncoderWithDescriptor:pass];
         // Sub-encoders run in creation order: sky, terrain, then the flush's rest.
         id<MTLRenderCommandEncoder> sky = [parallel renderCommandEncoder];
-        NSString *worldError = encodeWorld(frame, target, sky, world, 0, MAX(0, worldBeforeTerrain), staging);
+        NSString *worldError = encodeWorld(frame, target, sky, world, 0, MAX(0, worldBeforeTerrain), slots, staging);
         [sky endEncoding];
         if (worldError != nil) {
             [parallel endEncoding];
@@ -1060,7 +1208,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameBeginTerrain)(JNIEnv *env, jclass cl
         dispatch_group_async(frame.terrainGroup, frame.terrainQueue, ^{
             uint64_t w0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             setTerrainStateWith(frame, terrain, uniformData.bytes, lightmap, atlas);
-            encodeDrawsWith(frame, terrain, drawData.bytes, opaque, quadIndices);
+            encodeDrawsWith(frame, terrain, drawData.bytes, opaque, quadIndices, slots);
             [terrain endEncoding];
             frame.lastWorkerMillis = (float)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - w0) / 1.0e6);
         });
@@ -1068,6 +1216,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameBeginTerrain)(JNIEnv *env, jclass cl
         frame.pendingEncoder = parallel;
         frame.pendingRetained = retained;
         frame.pendingIndex = index;
+        frame.pendingSlots = slots;
         frame.pendingBeginNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tStart;
         return NULL;
     }
@@ -1079,7 +1228,9 @@ static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMo
                            jobject drawList, jint drawCount,
                            jint opaqueDrawCount, jobject worldDraws, jint worldCount, jint worldBeforeTerrain,
                            jint worldBeforeTranslucent, jobject worldStaging, jint stagingLength, jboolean finalPass,
-                           jboolean fabulous, jfloatArray timings, uint64_t tStart) {
+                           jint fabulousMode, jfloatArray timings, uint64_t tStart) {
+    BOOL fabulous = fabulousMode != 0;
+    BOOL slots = frame.pendingSlots;
     uint64_t tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     dispatch_group_wait(frame.terrainGroup, DISPATCH_TIME_FOREVER);
     uint64_t waitedWorker = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait;
@@ -1103,24 +1254,30 @@ static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMo
         jint beforeTrans = MAX(before, MIN(worldBeforeTranslucent, worldCount));
         jint opaque = MAX(0, MIN(opaqueDrawCount, drawCount));
         id<MTLRenderCommandEncoder> enc = [parallel renderCommandEncoder];
-        problem = encodeWorldLayer(frame, target, enc, world, before, beforeTrans, MMC_LAYER_MAIN, fabulous, staging);
+        problem = encodeWorldLayer(frame, target, enc, world, before, beforeTrans, MMC_LAYER_MAIN, fabulous, slots,
+                                   staging);
         // Same uniforms as the opaque terrain: the camera is captured again at TRANSLUCENT but unchanged.
         float frameUniforms[28];
         (*env)->GetFloatArrayRegion(env, uniforms, 0, 28, frameUniforms);
         if (problem == nil && drawCount > opaque && !fabulous) {
             setTerrainState(frame, target, enc, frameUniforms);
-            encodeDraws(frame, enc, draws + opaque, drawCount - opaque);
+            encodeDraws(frame, enc, draws + opaque, drawCount - opaque, slots);
         }
         if (problem == nil) {
             problem = encodeWorldLayer(frame, target, enc, world, beforeTrans, worldCount, MMC_LAYER_MAIN, fabulous,
-                                       staging);
+                                       slots, staging);
+        }
+        if (problem == nil && fabulous && slots) {
+            problem = encodeFabulousSlots(frame, target, enc, world, worldCount, staging, draws + opaque,
+                                          drawCount - opaque, frameUniforms);
         }
         [enc endEncoding];
         MTLStoreAction store = finalPass ? MTLStoreActionDontCare : MTLStoreActionStore;
         [parallel setColorStoreAction:store atIndex:1];
-        [parallel setDepthStoreAction:fabulous ? MTLStoreActionStore : store];   // Fabulous layers read it
+        // Fabulous layers in images read the main depth buffer after the pass.
+        [parallel setDepthStoreAction:fabulous && !slots ? MTLStoreActionStore : store];
         [parallel endEncoding];
-        if (problem == nil && fabulous) {
+        if (problem == nil && fabulous && !slots) {
             problem = encodeFabulous(frame, target, cb, world, worldCount, staging, draws + opaque,
                                      drawCount - opaque, frameUniforms);
         }
@@ -1155,8 +1312,10 @@ static jstring finishEarly(JNIEnv *env, MMCFrame *frame, jint index, jint syncMo
 //   clearColor: 4 floats; alpha 1 when Metal draws the whole background (sky captured), else 0
 //   finalPass: nothing after this pass needs the world's depth in OpenGL (end of the level): depthOut is
 //             not written and the depth buffer not stored; only the color image is valid
-//   fabulous: Fabulous graphics (milestone 8.7): world draws carry a layer; only MAIN ones (and no translucent
-//             terrain) go into the main pass, the other layers are drawn and merged after it (encodeFabulous)
+//   fabulousMode: 0 = not Fabulous; else Fabulous graphics (milestone 8.7): world draws carry a layer; only MAIN
+//             ones (and no translucent terrain) go into the main pass's own drawing, the other layers are drawn
+//             and merged after it: 1 = in separate images (encodeFabulous), 2 = on-chip in the same pass
+//             (encodeFabulousSlots, milestone 8.8; falls back to 1 if the GPU can't)
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
 // Returns null on success or an error message.
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
@@ -1166,7 +1325,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
                                                          jint worldBeforeTerrain, jint worldBeforeTranslucent,
                                                          jobject worldStaging, jint stagingLength,
                                                          jfloatArray clearColor, jboolean finalPass,
-                                                         jboolean fabulous, jfloatArray timings) {
+                                                         jint fabulousMode, jfloatArray timings) {
     @autoreleasepool {
         uint64_t tStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMCFrame *frame = MMC_OBJ(MMCFrame *, framePtr);
@@ -1174,10 +1333,12 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
             if (frame.pendingIndex == index) {
                 return finishEarly(env, frame, index, syncMode, uniforms, drawList, drawCount, opaqueDrawCount,
                                    worldDraws, worldCount, worldBeforeTerrain, worldBeforeTranslucent, worldStaging,
-                                   stagingLength, finalPass, fabulous, timings, tStart);
+                                   stagingLength, finalPass, fabulousMode, timings, tStart);
             }
             abandonEarly(frame);
         }
+        BOOL fabulous = fabulousMode != 0;
+        BOOL slots = fabulous && fabulousMode == 2 && slotsAvailable(frame);
         const MMCDraw *draws = NULL;
         NSString *problem = validateDraw(frame, index, env, drawList, drawCount, &draws);
         if (problem != nil) {
@@ -1233,7 +1394,11 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         pass.depthAttachment.texture = frame.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 1.0;
-        pass.depthAttachment.storeAction = keepDepth || fabulous ? MTLStoreActionStore : MTLStoreActionDontCare;
+        pass.depthAttachment.storeAction = keepDepth || (fabulous && !slots) ? MTLStoreActionStore
+                                                                             : MTLStoreActionDontCare;
+        if (slots) {
+            addSlotAttachments(frame, pass);
+        }
 
         id<MTLCommandBuffer> cb = [frame.queue commandBuffer];
         cb.label = @"metalmc terrain";
@@ -1244,23 +1409,28 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         jint before = MAX(0, MIN(worldBeforeTerrain, worldCount));
         jint beforeTrans = MAX(before, MIN(worldBeforeTranslucent, worldCount));
         jint opaque = MAX(0, MIN(opaqueDrawCount, drawCount));
-        NSString *worldError = encodeWorldLayer(frame, target, enc, world, 0, before, MMC_LAYER_MAIN, fabulous, staging);
+        NSString *worldError = encodeWorldLayer(frame, target, enc, world, 0, before, MMC_LAYER_MAIN, fabulous, slots,
+                                                  staging);
         if (worldError == nil) {
             setTerrainState(frame, target, enc, frameUniforms);
-            encodeDraws(frame, enc, draws, opaque);
+            encodeDraws(frame, enc, draws, opaque, slots);
             worldError = encodeWorldLayer(frame, target, enc, world, before, beforeTrans, MMC_LAYER_MAIN, fabulous,
-                                          staging);
+                                          slots, staging);
         }
         if (worldError == nil && drawCount > opaque && !fabulous) {
             setTerrainState(frame, target, enc, frameUniforms);
-            encodeDraws(frame, enc, draws + opaque, drawCount - opaque);
+            encodeDraws(frame, enc, draws + opaque, drawCount - opaque, slots);
         }
         if (worldError == nil) {
             worldError = encodeWorldLayer(frame, target, enc, world, beforeTrans, worldCount, MMC_LAYER_MAIN, fabulous,
-                                          staging);
+                                          slots, staging);
+        }
+        if (worldError == nil && fabulous && slots) {
+            worldError = encodeFabulousSlots(frame, target, enc, world, worldCount, staging, draws + opaque,
+                                             drawCount - opaque, frameUniforms);
         }
         [enc endEncoding];
-        if (worldError == nil && fabulous) {
+        if (worldError == nil && fabulous && !slots) {
             worldError = encodeFabulous(frame, target, cb, world, worldCount, staging, draws + opaque,
                                         drawCount - opaque, frameUniforms);
         }
@@ -1319,7 +1489,7 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTranslucent)(JNIEnv *env, jclass
         [enc setFragmentTexture:target.glDepthIn atIndex:1];
         MTLScissorRect scissor = { (NSUInteger)rectX, (NSUInteger)rectY, (NSUInteger)rectW, (NSUInteger)rectH };
         [enc setScissorRect:scissor];
-        encodeDraws(frame, enc, draws, drawCount);
+        encodeDraws(frame, enc, draws, drawCount, NO);
         [enc endEncoding];
 
         // Copy only the tiles that received translucent pixels into the shared images, and mark them.

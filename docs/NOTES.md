@@ -423,9 +423,24 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     Metal GPU 4.23 ms (was 1.74 without Fabulous): the layer images cost memory bandwidth (5 x color+depth at
     2560x1440 = ~150 MB of textures, allocated on the first Fabulous frame). ABI 22.
 
+- 8.8 Fabulous layers on-chip (2026-12-05): the whole Fabulous frame is ONE render pass. Fabulous passes get 6
+  more color attachments (2..7, RG32Uint, memoryless: never in memory) = slots for the main layer and layers
+  1..5 as (packed RGBA8, depth bits); 4+4+6*8 = 56 bytes/pixel (Apple GPU limit 64). After the main draws:
+  `fabulous_stash` (full-screen, framebuffer fetch) saves attachments 0/1 into the layer's slot (pipeline write
+  mask picks the slot) and resets them + the depth buffer ([[depth(any)]]) to black and main depth (or empty
+  depth for weather/clouds); the layer's draws use normal fixed-function blending/depth; the last stash restores
+  the main depth (attachment 1 = OpenGL's depth on a mid-frame flush) and `fabulous_slots_merge` merges.
+  All pipelines used in such a pass declare the slot attachments: world pipelines get a cache-key bit
+  (`slotLayout`), terrain has 4 more variants. Native fabulousMode 0/1/2, ABI 23. Key I (or
+  -Dmetalmc.fabulousOnChip=false) switches back to 8.7's separate images for comparison.
+  - Lake spot, day, Fabulous: on-chip 254 FPS / 4.00 ms / GPU 2.41 ms; images 213 / 4.70 / GPU 4.17;
+    OpenGL 175 / 5.58. On-chip Metal is ~45% faster than OpenGL Fabulous; GPU time 4.17 -> 2.41 ms.
+  - Fix: after a mid-frame flush in Fabulous (e.g. glowing outlines), translucent terrain was drawn by nobody
+    (Sodium has no OpenGL meshes) -> water vanished. Now Metal's separate translucent pass also runs in Fabulous,
+    composited into Minecraft's translucent layer target (bound explicitly; alpha blended so the layer merge sees
+    it). Glowing mobs (259): Metal 109 FPS / 9.07 ms vs OpenGL 135 / 7.50 -> outlines should not flush (next).
+
 ## Next step
-- Fabulous GPU cost: keep the layers in tile memory (one render pass, layer depth tested in the shader) instead
-  of separate images; skip storing main depth on final passes when no layer needs it.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).
 - Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).

@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 22;
+	public static final int ABI_VERSION = 23;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -108,7 +108,7 @@ public final class MetalNative {
 	 */
 	public static native String nativeFrameDrawTerrain(long frame, int index, int syncMode, float[] uniforms,
 			java.nio.ByteBuffer drawList, int drawCount, int opaqueDrawCount, java.nio.ByteBuffer worldDraws, int worldCount,
-			int worldBeforeTerrain, int worldBeforeTranslucent, java.nio.ByteBuffer worldStaging, int stagingLength, float[] clearColor, boolean finalPass, boolean fabulous,
+			int worldBeforeTerrain, int worldBeforeTranslucent, java.nio.ByteBuffer worldStaging, int stagingLength, float[] clearColor, boolean finalPass, int fabulousMode,
 			float[] timings);
 
 	/** Creates an RGBA8 Metal texture from tightly packed pixels (a mirror of a GL texture). Free with {@link #nativeRelease}. */
@@ -130,7 +130,7 @@ public final class MetalNative {
 	public static native String nativeFrameBeginTerrain(long frame, int index, float[] uniforms,
 			java.nio.ByteBuffer drawList, int opaqueDrawCount, java.nio.ByteBuffer worldDraws, int worldBeforeTerrain,
 			java.nio.ByteBuffer worldStaging,
-			int stagingLength, float[] clearColor);
+			int stagingLength, float[] clearColor, int fabulousMode);
 
 	public static native String nativeFrameDrawTranslucent(long frame, int index, int syncMode, float[] uniforms,
 			java.nio.ByteBuffer drawList, int drawCount, int rectX, int rectY, int rectW, int rectH, float[] timings);

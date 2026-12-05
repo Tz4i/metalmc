@@ -214,7 +214,8 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t program, uint32_t for
         | ((uint64_t)blendIndex(d->blendSrcRgb) << 16)
         | ((uint64_t)blendIndex(d->blendDstRgb) << 20)
         | ((uint64_t)blendIndex(d->blendSrcAlpha) << 24)
-        | ((uint64_t)blendIndex(d->blendDstAlpha) << 28);
+        | ((uint64_t)blendIndex(d->blendDstAlpha) << 28)
+        | (uint64_t)(_slotLayout ? 1 : 0);
     id<MTLRenderPipelineState> pipeline = _pipelines[@(key)];
     if (pipeline != nil) {
         return pipeline;
@@ -242,6 +243,9 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t program, uint32_t for
     desc.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
     desc.colorAttachments[1].writeMask = depthWrite ? MTLColorWriteMaskRed : MTLColorWriteMaskNone;
     desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    if (_slotLayout) {
+        MMCSetSlotAttachments(desc);
+    }
     NSError *error = nil;
     pipeline = [_device newRenderPipelineStateWithDescriptor:desc error:&error];
     if (pipeline == nil) {

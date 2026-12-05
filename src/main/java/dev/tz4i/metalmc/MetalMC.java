@@ -6,6 +6,7 @@ import dev.tz4i.metalmc.census.DrawCensus;
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.render.StatsHud;
 import dev.tz4i.metalmc.terrain.MetalTerrain;
+import dev.tz4i.metalmc.world.FabulousLayers;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -88,6 +89,9 @@ public class MetalMC implements ClientModInitializer {
 			KeyMapping earlyKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.toggle_early", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_U, "key.categories.metalmc"));
 
+			KeyMapping fabulousKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.toggle_fabulous", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_I, "key.categories.metalmc"));
+
 			ClientTickEvents.END_CLIENT_TICK.register(client -> {
 				MetalOverlay.tick(client);
 				while (toggleKey.consumeClick()) {
@@ -109,6 +113,11 @@ public class MetalMC implements ClientModInitializer {
 					boolean early = MetalOverlay.toggleEarlyTerrain();
 					client.gui.setOverlayMessage(Component.literal("MetalMC terrain encoding: "
 							+ (early ? "worker thread (early)" : "render thread (at flush)")), false);
+				}
+				while (fabulousKey.consumeClick()) {
+					boolean onChip = FabulousLayers.toggleOnChip();
+					client.gui.setOverlayMessage(Component.literal("MetalMC Fabulous layers: "
+							+ (onChip ? "on-chip (one pass)" : "separate images")), false);
 				}
 				while (syncKey.consumeClick()) {
 					MetalOverlay.SyncMode sync = MetalOverlay.toggleSyncMode();

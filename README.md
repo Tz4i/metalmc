@@ -23,6 +23,7 @@ In game, **O** switches between Metal and Sodium's OpenGL renderer.
 | L | performance diagnostics (debug) |
 | J | Metal sync mode (debug) |
 | U | terrain encoding on a worker thread / render thread (debug) |
+| I | Fabulous layers on-chip / in separate images (debug) |
 | N | record a draw census to the log (debug) |
 
 ## Building

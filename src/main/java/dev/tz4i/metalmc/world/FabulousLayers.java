@@ -31,6 +31,19 @@ public final class FabulousLayers {
 	public static final int COUNT = 6;
 	private static final String[] NAMES = { "main", "translucent", "items", "particles", "weather", "clouds" };
 
+	/** Layers on-chip in the main pass (milestone 8.8) or in separate images (8.7); key I, for comparison. */
+	private static boolean onChip = !"false".equals(System.getProperty("metalmc.fabulousOnChip"));
+
+	public static boolean toggleOnChip() {
+		onChip = !onChip;
+		return onChip;
+	}
+
+	/** The native fabulousMode parameter: 0 = not Fabulous, 1 = layers in images, 2 = layers on-chip. */
+	public static int nativeMode(boolean fabulous) {
+		return !fabulous ? 0 : onChip ? 2 : 1;
+	}
+
 	/** This frame's Metal pass takes the Fabulous layers. */
 	private static boolean active;
 	/** Layers whose clear / depth copy OpenGL skipped this frame (bit per layer). */
@@ -163,7 +176,7 @@ public final class FabulousLayers {
 		if (!lastActive) {
 			return null;
 		}
-		StringBuilder s = new StringBuilder();
+		StringBuilder s = new StringBuilder(onChip ? "(I: on-chip) " : "(I: images) ");
 		for (int layer = 0; layer < COUNT; layer++) {
 			if (layer > 0) {
 				s.append(' ');

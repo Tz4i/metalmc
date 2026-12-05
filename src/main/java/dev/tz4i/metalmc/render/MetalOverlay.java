@@ -221,7 +221,8 @@ public final class MetalOverlay {
 				fillClear(passOwnsBackground);
 				String error = MetalNative.nativeFrameBeginTerrain(frame, targetIndex, MetalTerrain.uniforms(),
 						MetalTerrain.drawList(), MetalTerrain.opaqueDrawCount(), WorldCapture.draws(),
-						WorldCapture.beforeTerrain(), WorldCapture.staging(), WorldCapture.stagingLength(), CLEAR);
+						WorldCapture.beforeTerrain(), WorldCapture.staging(), WorldCapture.stagingLength(), CLEAR,
+						FabulousLayers.nativeMode(FabulousLayers.isActive()));
 				if (error != null) {
 					throw new IllegalStateException(error);
 				}
@@ -332,7 +333,7 @@ public final class MetalOverlay {
 					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.beforeTerrain(),
 					WorldCapture.beforeTranslucent(),
 					WorldCapture.staging(), WorldCapture.stagingLength(),
-					CLEAR, finalPass, fabulous, NATIVE_TIMINGS);
+					CLEAR, finalPass, FabulousLayers.nativeMode(fabulous), NATIVE_TIMINGS);
 			WorldCapture.reset();
 			if (error != null) {
 				throw new IllegalStateException(error);
@@ -434,8 +435,11 @@ public final class MetalOverlay {
 	public static boolean drawTranslucentTerrain() {
 		boolean opaqueDrawn = opaqueDrawnThisFrame;
 		opaqueDrawnThisFrame = false;
-		// Fabulous graphics draws translucent terrain into a separate framebuffer: leave that to Sodium.
-		if (!opaqueDrawn || failed || mode != Mode.METAL || Minecraft.useShaderTransparency()) {
+		// Fabulous graphics (after a mid-frame flush): the translucent terrain goes into Minecraft's translucent
+		// layer target, which OpenGL has just cleared and given the main depth. Sodium has no OpenGL meshes to draw.
+		RenderTarget fabulousTarget = Minecraft.useShaderTransparency()
+				? Minecraft.getInstance().levelRenderer.getTranslucentTarget() : null;
+		if (!opaqueDrawn || failed || mode != Mode.METAL || (Minecraft.useShaderTransparency() && fabulousTarget == null)) {
 			return false;
 		}
 		RenderSystem.assertOnRenderThread();
@@ -467,8 +471,16 @@ public final class MetalOverlay {
 			SCISSOR[1] = height - ry - rh;
 			SCISSOR[2] = rw;
 			SCISSOR[3] = rh;
+			int previousFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+			if (fabulousTarget != null) {
+				// Sodium binds the layer target only when it draws (which it won't): bind it for the composite.
+				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fabulousTarget.frameBufferId);
+			}
 			composite.draw(glTextures[targetIndex][TRANS_COLOR], glTextures[targetIndex][TRANS_DEPTH], 1.0f, SCISSOR,
-					glTextures[targetIndex][TILE_MASK], false);
+					glTextures[targetIndex][TILE_MASK], false, true, fabulousTarget != null);
+			if (fabulousTarget != null) {
+				GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousFramebuffer);
+			}
 			FrameTimings.translucent = FrameTimings.smooth(FrameTimings.translucent, FrameTimings.millisSince(t0));
 			FrameTimings.translucentGpu = FrameTimings.smooth(FrameTimings.translucentGpu, NATIVE_TIMINGS[2]);
 			return true;
