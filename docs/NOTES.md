@@ -460,7 +460,26 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     finished image uncompressed into the IOSurface (~0.27 ms, milestone 7 measurement) and OpenGL reads it back
     in the composite (0.20 ms); plain OpenGL renders straight into its own compressed framebuffer.
 
+  - Conclusion: Fast stays at ~88-90% of Sodium. The only remaining lever found is rendering straight into an
+    IOSurface-backed main framebuffer (saves the 0.20 ms composite, minus slower uncompressed GUI/blit), but it
+    needs the whole world flipped vertically in Metal plus workarounds for screenshots / post effects; judged
+    not worth it (~3-4%). Not done.
+
+## Release prep (2026-12-05), version 0.1.0
+- New original icon (steel block with grass top; generated with a PIL script, not checked in).
+- Iris installed -> MetalMC stays off (shader packs need OpenGL), logged at startup.
+- Testing keys (L, J, U, I, N) are only registered in the dev environment or with -Dmetalmc.debug=true; a
+  normal install has O (Metal/OpenGL), K (stats HUD, hidden by default outside dev) and H.
+- H (hold): debug hologram (render/Hologram.java): the icon as halftone dots, rotating dot rings, three rings
+  of live debug text (device/modes, timings, terrain/world counts). GUI overlay quads + text, two flushes per
+  frame and only while held.
+- README rewritten for users (requirements, install, compatibility, keys); NOTICE placeholder removed.
+- Checked the release jar: mixin targets remapped to intermediary in the class files (no refmap needed with
+  this Loom), the dylib links only system frameworks, ad-hoc signed, minos 12.0 (only tested on macOS 27).
+
 ## Next step
+- Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
+  Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).
 - Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).

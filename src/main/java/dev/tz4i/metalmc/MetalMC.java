@@ -3,6 +3,7 @@ package dev.tz4i.metalmc;
 import com.mojang.blaze3d.platform.InputConstants;
 
 import dev.tz4i.metalmc.census.DrawCensus;
+import dev.tz4i.metalmc.render.Hologram;
 import dev.tz4i.metalmc.render.MetalOverlay;
 import dev.tz4i.metalmc.render.StatsHud;
 import dev.tz4i.metalmc.terrain.MetalTerrain;
@@ -46,6 +47,12 @@ public class MetalMC implements ClientModInitializer {
 			return;
 		}
 
+		// Iris shader packs replace Sodium's terrain shaders and the whole world pipeline; Metal can't draw those.
+		if (FabricLoader.getInstance().isModLoaded("iris")) {
+			LOGGER.info("Iris is installed; MetalMC stays off so shader packs work (OpenGL only)");
+			return;
+		}
+
 		String os = System.getProperty("os.name", "");
 		String arch = System.getProperty("os.arch", "");
 		if (!os.toLowerCase().contains("mac") || !arch.equals("aarch64")) {
@@ -62,7 +69,8 @@ public class MetalMC implements ClientModInitializer {
 				LOGGER.warn("No Metal device found; using OpenGL only");
 				return;
 			}
-			LOGGER.info("Metal device: {}", MetalNative.nativeDeviceInfo(device));
+			String deviceInfo = MetalNative.nativeDeviceInfo(device);
+			LOGGER.info("Metal device: {}", deviceInfo);
 
 			// Metal terrain is drawn from the Sodium renderLayer mixin (see RenderSectionManagerMixin).
 
@@ -72,25 +80,27 @@ public class MetalMC implements ClientModInitializer {
 			// Key: show/hide the stats HUD (FPS + Metal timings), usable without the costly F3 screen.
 			KeyMapping hudKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.metalmc.toggle_stats", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "key.categories.metalmc"));
-			HudRenderCallback.EVENT.register((graphics, tickDelta) -> StatsHud.render(graphics));
+			// Key (hold): the debug hologram, the icon with live stats circling it.
+			KeyMapping hologramKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+					"key.metalmc.hologram", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_H, "key.categories.metalmc"));
+			Hologram.setKey(hologramKey, deviceInfo);
+			HudRenderCallback.EVENT.register((graphics, tickDelta) -> {
+				StatsHud.render(graphics);
+				Hologram.render(graphics);
+			});
 
 			// Key: switch how long the CPU waits for Metal each frame (completed / scheduled), for testing.
-			KeyMapping syncKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-					"key.metalmc.toggle_sync", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, "key.categories.metalmc"));
+			KeyMapping syncKey = debugKey("toggle_sync", GLFW.GLFW_KEY_J);
 
 			// Key: record a draw census (which shaders / formats / render types the world uses) into the log.
-			KeyMapping censusKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-					"key.metalmc.draw_census", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_N, "key.categories.metalmc"));
+			KeyMapping censusKey = debugKey("draw_census", GLFW.GLFW_KEY_N);
 
 			// Key: performance diagnostics (normal / no face culling / no draws).
-			KeyMapping debugKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-					"key.metalmc.cycle_debug", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_L, "key.categories.metalmc"));
+			KeyMapping debugKey = debugKey("cycle_debug", GLFW.GLFW_KEY_L);
 
-			KeyMapping earlyKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-					"key.metalmc.toggle_early", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_U, "key.categories.metalmc"));
+			KeyMapping earlyKey = debugKey("toggle_early", GLFW.GLFW_KEY_U);
 
-			KeyMapping fabulousKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-					"key.metalmc.toggle_fabulous", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_I, "key.categories.metalmc"));
+			KeyMapping fabulousKey = debugKey("toggle_fabulous", GLFW.GLFW_KEY_I);
 
 			ClientTickEvents.END_CLIENT_TICK.register(client -> {
 				MetalOverlay.tick(client);
@@ -101,25 +111,25 @@ public class MetalMC implements ClientModInitializer {
 				while (hudKey.consumeClick()) {
 					StatsHud.toggle();
 				}
-				while (debugKey.consumeClick()) {
+				while (debugKey != null && debugKey.consumeClick()) {
 					MetalTerrain.DebugMode debug = MetalTerrain.cycleDebugMode();
 					client.gui.setOverlayMessage(Component.literal("MetalMC debug: " + debug.label()), false);
 				}
-				while (censusKey.consumeClick()) {
+				while (censusKey != null && censusKey.consumeClick()) {
 					DrawCensus.start();
 					client.gui.setOverlayMessage(Component.literal("MetalMC: recording draw census (see log)"), false);
 				}
-				while (earlyKey.consumeClick()) {
+				while (earlyKey != null && earlyKey.consumeClick()) {
 					boolean early = MetalOverlay.toggleEarlyTerrain();
 					client.gui.setOverlayMessage(Component.literal("MetalMC terrain encoding: "
 							+ (early ? "worker thread (early)" : "render thread (at flush)")), false);
 				}
-				while (fabulousKey.consumeClick()) {
+				while (fabulousKey != null && fabulousKey.consumeClick()) {
 					boolean onChip = FabulousLayers.toggleOnChip();
 					client.gui.setOverlayMessage(Component.literal("MetalMC Fabulous layers: "
 							+ (onChip ? "on-chip (one pass)" : "separate images")), false);
 				}
-				while (syncKey.consumeClick()) {
+				while (syncKey != null && syncKey.consumeClick()) {
 					MetalOverlay.SyncMode sync = MetalOverlay.toggleSyncMode();
 					client.gui.setOverlayMessage(Component.literal("MetalMC sync: wait until " + sync.label()), false);
 				}
@@ -128,6 +138,22 @@ public class MetalMC implements ClientModInitializer {
 			device = 0;
 			LOGGER.error("Metal initialization failed; using OpenGL only", t);
 		}
+	}
+
+	/**
+	 * Testing keys (sync mode, encoding thread, Fabulous layers, diagnostics, draw census) are only registered
+	 * in the development environment or with -Dmetalmc.debug=true, so a normal install only adds O and K.
+	 */
+	public static boolean debugKeys() {
+		return FabricLoader.getInstance().isDevelopmentEnvironment() || Boolean.getBoolean("metalmc.debug");
+	}
+
+	private static KeyMapping debugKey(String name, int key) {
+		if (!debugKeys()) {
+			return null;
+		}
+		return KeyBindingHelper.registerKeyBinding(new KeyMapping(
+				"key.metalmc." + name, InputConstants.Type.KEYSYM, key, "key.categories.metalmc"));
 	}
 
 	/** True when Metal is enabled and a device was created. */

@@ -3,7 +3,7 @@
 	"id": "metalmc",
 	"version": "${version}",
 	"name": "MetalMC",
-	"description": "Renders Minecraft terrain with Apple Metal on Apple Silicon Macs, alongside Sodium.",
+	"description": "Draws the Minecraft world with Apple Metal on Apple Silicon Macs, on top of Sodium. Off automatically on other systems and with Iris.",
 	"authors": [
 		"Tz4i"
 	],

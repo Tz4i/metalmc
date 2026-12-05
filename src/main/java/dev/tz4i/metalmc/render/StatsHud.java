@@ -27,7 +27,8 @@ public final class StatsHud {
 	/** How often the p99 is recomputed (it sorts the history). */
 	private static final long PERCENTILE_INTERVAL_NANOS = 500_000_000L;
 
-	private static boolean visible = true;
+	/** Shown at start only when testing (see MetalMC.debugKeys); otherwise K shows it. */
+	private static boolean visible = dev.tz4i.metalmc.MetalMC.debugKeys();
 	private static long lastFrameNanos;
 	private static float frameMillis;
 
@@ -68,6 +69,18 @@ public final class StatsHud {
 		}
 	}
 
+	public static float frameMillis() {
+		return frameMillis;
+	}
+
+	public static float swapMillis() {
+		return swapMillis;
+	}
+
+	public static float p99Millis() {
+		return p99Millis;
+	}
+
 	public static boolean toggle() {
 		visible = !visible;
 		return visible;
@@ -85,14 +98,14 @@ public final class StatsHud {
 		}
 		lastFrameNanos = now;
 
-		Minecraft mc = Minecraft.getInstance();
-		if (!visible || mc.options.renderDebug || mc.options.hideGui) {
-			return;
-		}
-
 		if (now - lastPercentileNanos > PERCENTILE_INTERVAL_NANOS) {
 			lastPercentileNanos = now;
 			p99Millis = percentile(0.99f);
+		}
+
+		Minecraft mc = Minecraft.getInstance();
+		if (!visible || mc.options.renderDebug || mc.options.hideGui) {
+			return;
 		}
 
 		boolean metal = MetalOverlay.mode() == MetalOverlay.Mode.METAL && !MetalOverlay.hasFailed();
