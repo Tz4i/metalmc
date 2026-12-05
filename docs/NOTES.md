@@ -501,8 +501,47 @@ Findings before starting:
 - Game starts: Sodium 0.9.4 loads, libmetalmc.dylib loads, `Metal device: Apple M4 ...` logged; the game runs on
   OpenGL ("4.1 Metal" = Apple's GL). Our client init runs before the backend is chosen.
 
+### 26.1 done (2026-12-05): the Metal backend is used
+- `PreferredGraphicsApiMixin` puts `MetalBackend` first when the graphics API option is Default (OpenGL/Vulkan
+  chosen explicitly, or Minecraft forcing OpenGL after a crashed startup, skip it). Log:
+  `Using graphics backend Metal (MetalMC)`.
+- Window: SDL_CreateWindow with SDL_WINDOW_METAL; surface = SDL_Metal_CreateView + its CAMetalLayer.
+- Tested: solid teal window (the test clear color), game runs its frame loop behind it.
+- Dev note: run/options.txt had fullscreen:true (from FPS measuring), so there was no close button and
+  nothing visible; set to false while the GUI does not render. F11 leaves fullscreen.
+
+### 26.2 done (2026-12-05): resources, copies, render passes
+- Native `backend.m`: shared-storage MTLBuffers (CPU writes straight in; `writeToBuffer` stages and copies on
+  the GPU timeline), private MTLTextures (GpuFormat name -> MTLPixelFormat; D24S8 becomes D32F_S8; no 3-component
+  formats), views, samplers (mip filter always linear like the GL backend), one command buffer per submit
+  (blit / render encoders opened as needed), frame pacing (submit waits until the GPU is <= 2 submits behind),
+  fences on command buffer completion (a waiting fence commits the work first), read-backs via
+  RenderSystem.queueFencedTask like the GL backend.
+- Transient memory: bump allocation from 4 MiB shared buffers per frame slot (3 slots).
+- Window: the main target is drawn into the drawable (`backend.metal` present shader).
+- Renderpearl conventions on every backend: texture origin top-left, depth 0..1 (GL uses glClipControl), so
+  Metal needs no flips.
+- Tested: black window (Minecraft's clear color), stays correct on resize, closes instantly.
+- Not done: partial clears (skipped with a warning; none happened at the title screen).
+
+### 26.3 done (2026-12-05): pipelines and draws, title screen and menus render
+- `MslTranslator`: SPIR-V -> MSL 3.0 with SPIRV-Cross (lwjgl-spvc from the game). Uniform i of a pipeline (the
+  frontend renumbers every descriptor to set 0, binding i) -> [[buffer(i)]] / [[texture(i)]] + [[sampler(i)]];
+  push constants -> buffer 14; vertex buffer slot s -> buffer 16+s.
+- Orientation: FLIP_VERTEX_Y in the vertex shaders, so images are laid out like on renderpearl's GL (glClipControl
+  LOWER_LEFT) and Vulkan backends: clip-space "up" in the last row. The present shader turns the final image over,
+  like Vulkan's present blit. Front faces clockwise (as on Vulkan). First try without the present flip = upside down.
+- Native `MMCPipeline`: compiled functions + vertex descriptor + blend/write mask; MTLRenderPipelineState built per
+  pass attachment-format combination on first use; depth-stencil state, cull, wireframe, depth bias.
+- Pass: viewport/scissor from the render area, scissor clipped to it; draw, drawIndexed, multiDraw (loop),
+  indirect. Pipelines that fail are logged and their draws skipped.
+- minimum macOS raised to 14 on this branch.
+- Not done: texel buffers (clouds' CloudFaces), TRIANGLE_FAN, partial clears, timestamps, multiDrawDirectSeparate
+  feature flag still off.
+- Tested: title screen, Sodium video settings, world list all correct.
+
 ## Next step
-- mc26.3: milestone 26.1, the Metal backend registered (window + CAMetalLayer surface, clear to a color).
+- mc26.3: milestone 26.4, the vanilla world (test without Sodium first): terrain, entities, sky, clouds (texel buffer), particles, post effects.
 - Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
   Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),

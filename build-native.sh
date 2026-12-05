@@ -16,10 +16,10 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
-clang -dynamiclib -fobjc-arc -O2 -arch arm64 -mmacosx-version-min=12.0 \
+clang -dynamiclib -fobjc-arc -O2 -arch arm64 -mmacosx-version-min=14.0 \
   -Wall -Wextra -Wno-unused-parameter -DGL_SILENCE_DEPRECATION \
   -I"$JDK/include" -I"$JDK/include/darwin" \
-  -framework Foundation -framework Metal -framework IOSurface -framework OpenGL \
+  -framework Foundation -framework Metal -framework QuartzCore -framework IOSurface -framework OpenGL \
   -install_name @rpath/libmetalmc.dylib \
   -o "$OUT" \
   src/main/native/*.m

@@ -2,7 +2,9 @@
 	"required": true,
 	"package": "dev.tz4i.metalmc.mixin",
 	"compatibilityLevel": "JAVA_25",
-	"client": [],
+	"client": [
+		"PreferredGraphicsApiMixin"
+	],
 	"injectors": {
 		"defaultRequire": 1
 	},

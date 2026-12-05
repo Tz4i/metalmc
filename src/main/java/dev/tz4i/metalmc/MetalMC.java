@@ -19,6 +19,7 @@ public class MetalMC implements ClientModInitializer {
 
 	private static MetalMcConfig config;
 	private static long device;
+	private static String deviceInfo = "";
 
 	@Override
 	public void onInitializeClient() {
@@ -50,7 +51,8 @@ public class MetalMC implements ClientModInitializer {
 				LOGGER.warn("No Metal device found; MetalMC stays off");
 				return;
 			}
-			LOGGER.info("Metal device: {}", MetalNative.nativeDeviceInfo(device));
+			deviceInfo = MetalNative.nativeDeviceInfo(device);
+			LOGGER.info("Metal device: {}", deviceInfo);
 		} catch (Throwable t) {
 			device = 0;
 			LOGGER.error("Metal initialization failed; MetalMC stays off", t);
@@ -64,5 +66,10 @@ public class MetalMC implements ClientModInitializer {
 
 	public static long device() {
 		return device;
+	}
+
+	/** The native device description (name, family, limits), for the backend's DeviceInfo. */
+	public static String deviceInfo() {
+		return deviceInfo;
 	}
 }
