@@ -397,6 +397,15 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
   - Remaining CPU gap ~0.45 ms: Metal->GL hand-off (wait 0.22 + extra blitToScreen ~0.2), enc 0.26 (begin:
     draw-list copy + sky + atlas updates; flush: ~330 translucent draws + world draws + commit), comp 0.04.
 
+- 8.6 pipelined final pass (2026-12-05, J cycles scheduled / pipelined / completed): the end-of-frame Metal pass
+  is committed without waiting and OpenGL composites the previous frame's image (1 frame of latency). No visible
+  lag or glitches, but no gain either (same spot, daylight): pipelined frame 3.13 ms / swap 0.62 / cpu 2.51 /
+  wait 0.16 (waiting for the previous frame to *complete*), scheduled 3.15 / 0.65 / 2.50 / 0.21, OpenGL
+  2.63 / 0.51 / 2.12. With "deferred" (8.5) this is the second time removing the wait didn't speed up the frame:
+  the Metal->GL hand-off is not a simple CPU wait; the GPU (Metal 1.74 ms + OpenGL's composite/hand/GUI/blit)
+  and the GL driver's own cost at blitToScreen seem to be what's left. Metal = ~84% of Sodium by frame time.
+  Removed again (not committed in code; only this note).
+
 ## Next step
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
   glowing-entity outlines (separate target, stays OpenGL by design).
