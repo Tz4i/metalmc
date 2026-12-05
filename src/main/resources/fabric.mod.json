@@ -3,7 +3,7 @@
 	"id": "metalmc",
 	"version": "${version}",
 	"name": "MetalMC",
-	"description": "Draws the Minecraft world with Apple Metal on Apple Silicon Macs, on top of Sodium. Off automatically on other systems and with Iris.",
+	"description": "A native Apple Metal renderer for Minecraft on Apple Silicon Macs, with Sodium support.",
 	"authors": [
 		"Tz4i"
 	],
@@ -20,9 +20,9 @@
 	],
 	"depends": {
 		"fabricloader": ">=0.20.1",
-		"minecraft": "1.20.1",
-		"java": ">=17",
+		"minecraft": "26.3",
+		"java": ">=25",
 		"fabric-api": "*",
-		"sodium": "~0.5.13"
+		"sodium": "*"
 	}
 }

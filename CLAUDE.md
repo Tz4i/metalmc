@@ -1,24 +1,33 @@
 # MetalMC: Metal world renderer for Minecraft 1.20.1
 
-## Goal
-A Fabric mod for **Minecraft 1.20.1** that draws **the world with Apple Metal** on Apple Silicon Macs.
-- Milestones 1-7 (done): terrain (Sodium's chunk meshes) is drawn by Metal; everything else stays on OpenGL.
-- Milestone 8+ (decided 2026-12-03): move the rest of the world to Metal too (sky, entities, block entities,
-  particles, clouds, weather, outlines), so only the GUI and the hand stay on OpenGL. Goal: one Metal->OpenGL
-  hand-off per frame instead of several mid-frame ones (that hand-off overhead is most of the remaining gap
-  to plain Sodium, see docs/NOTES.md milestone 7).
-The Metal image is combined with the OpenGL frame each frame (shared IOSurface / texture).
+## Branches
+- `mc1.20.1` (= `main` for now): the released 1.20.1 version (0.1.x). Hybrid design: Metal draws the world
+  and it is composited into Minecraft's OpenGL frame. Fixes only.
+- `mc26.3`: the port to **Minecraft 26.3** (0.2.x), decided 2026-12-05. **This file describes this branch.**
 
-This is an original project. It is not a port or rewrite of any other mod.
+## Goal (mc26.3)
+A Fabric mod for **Minecraft 26.3** that adds a complete **Apple Metal graphics backend** on Apple Silicon Macs,
+with **Sodium** support.
+- 26.3's renderer ("renderpearl", `com.mojang.renderpearl`) has swappable backends (OpenGL, Vulkan). MetalMC adds
+  a third one: it is put first in `PreferredGraphicsApi.getBackendsToTry`, so the whole game (world and GUI)
+  renders with Metal; no OpenGL hand-off at all.
+- Backend API to implement: `com.mojang.renderpearl.backend.api` (GpuDeviceBackend, CommandEncoderBackend,
+  RenderPassBackend, GpuSurfaceBackend, BackendRenderPipeline) plus `api.device.GpuBackend`.
+- Shaders: Minecraft compiles its GLSL to SPIR-V itself (shaderc) and gives the backend SPIR-V modules. We
+  translate SPIR-V to Metal Shading Language with SPIRV-Cross (`lwjgl-spvc`, already shipped with the game).
+- Sodium 0.9 draws through renderpearl with its own GL or Vulkan draw path (`DrawBackend`); MetalMC makes it
+  work on the Metal backend.
 
-## Tech stack
-- Minecraft 1.20.1, Fabric Loader, Fabric API `0.92.x+1.20.1`
-- **Java 17** (1.20.1 requires it), so use **JNI** for native code (no FFM API in Java 17)
-- **Sodium `mc1.20.1-0.5.13`** as a dependency: hook into Sodium's chunk renderer instead of vanilla's
-  - Add it via the Modrinth maven: `https://api.modrinth.com/maven`, artifact `maven.modrinth:sodium:mc1.20.1-0.5.13-fabric`
+This is an original project. It is not a port or rewrite of any other mod. Ciderlight is also a Metal
+backend for 26.3 (without Sodium); learn from it, adapt small pieces only with attribution (rules below).
+
+## Tech stack (mc26.3)
+- Minecraft 26.3 (not obfuscated: no mappings), Fabric Loader, Fabric API `0.169.x+26.3`
+- **Java 25**. Native code stays **JNI** (shared style with the 1.20.1 branch).
+- **Sodium `mc26.3-0.9.4-beta.3`** from the Modrinth maven (`maven.modrinth:sodium:mc26.3-0.9.4-beta.3-fabric`)
 - Native side: Objective-C (`.m`) compiled into a `.dylib` with `clang` (Xcode Command Line Tools)
-- Metal shaders: keep them as `.metal` source files in resources and compile them at runtime with
-  `newLibraryWithSource:` so the build doesn't need the separate Metal toolchain
+- Our own Metal shaders (if any) are `.metal` source in resources, compiled at runtime with `newLibraryWithSource:`;
+  the game's shaders come from SPIRV-Cross as MSL source and are compiled the same way.
 
 ## Folder layout
 ```
@@ -28,18 +37,20 @@ src/main/native/    Objective-C bridge (JNI)
 src/main/resources/ fabric.mod.json, mixins json, .metal shaders
 build/native/       built libmetalmc.dylib (Gradle bundles it into the jar at natives/)
 references/         other projects to learn from (NOT part of the mod, ignored by git)
+                    sodium-26.3 = Sodium source at tag mc26.3-0.9.4-beta.3 (read only)
 docs/NOTES.md       progress log: update at the end of every session
 ```
 
 ## Rules for references/ (important)
 | Folder | License | Allowed |
 |---|---|---|
-| `references/sodium-1.20.1` | PolyForm Shield 1.0.0 | Read it and depend on it. **Do not copy its code into this mod.** |
+| `references/sodium-1.20.1`, `references/sodium-26.3` | PolyForm Shield 1.0.0 | Read it and depend on it. **Do not copy its code into this mod.** |
 | `references/ciderlight` | Apache-2.0 | May copy/adapt code. Keep the copyright header, add "Modified" note, and list it in `NOTICE` |
 | `references/mcopt` | Apache-2.0 | Same as Ciderlight |
 | Minecraft source (from `./gradlew genSources`) | Mojang EULA | Read only, never copy into the mod |
 
-- Ciderlight and mcopt target Minecraft **26.3**. Their Java/Minecraft hooks will NOT match 1.20.1; mostly useful for the Metal / Objective-C side.
+- Ciderlight and mcopt target Minecraft **26.3**, the same version as this branch: their backend code is directly
+  relevant. Still write our own; copy only small, clearly attributed pieces.
 - Never add MetalRender (webblepebbles/MetalRender) or the Voxy Metal fork as references. Their owners don't allow it.
 
 ## Commands
@@ -53,19 +64,17 @@ docs/NOTES.md       progress log: update at the end of every session
 - I (the user) test in-game and tell you what I see, or send screenshots. Rendering bugs often have no error. Ask me exactly what to look at.
 - Make small changes, then build, then I test. Don't stack many untested changes.
 - Always keep a way to turn Metal off (config option or `-Dmetalmc.enabled=false`) so the game still runs on OpenGL.
+  On 26.3 the backend is chosen at startup: if the Metal backend fails to start, the game must fall back to
+  OpenGL/Vulkan by itself (BackendCreationException), never crash.
 - At the end of each session, update `docs/NOTES.md`: what works, what's broken, next step.
 
-## Milestones
-1. Rename the template (mod id `modid`, package `com.example`, `ExampleMod`) to this mod's real name; ask me for the name and license first. Add Sodium. Then: mod loads on 1.20.1, JNI `.dylib` loads, and the Metal device is detected and logged.
-2. Metal renders a test triangle/color to an IOSurface and it shows up composited over the OpenGL frame.
-3. Hook Sodium's chunk mesh uploads; send chunk vertex data to Metal buffers.
-4. Draw terrain in Metal with the correct camera matrices and the block atlas texture.
-5. Depth: OpenGL entities/particles must sort correctly against Metal terrain (share/copy depth).
-6. Fog, lighting, translucent blocks (water, glass), animated textures.
-7. Performance: culling, buffer reuse, measure FPS vs plain Sodium.
-8. Whole world in Metal, in small steps, each leaving the game fully working:
-   - 8.0 draw census: log which shaders / vertex formats / render types the non-terrain world uses (porting list)
-   - 8.1 sky (sky, sun/moon, stars) in Metal: builds the generic draw-capture + texture-mirroring machinery
-   - 8.2 entities and block entities in Metal (then the translucent pass no longer needs OpenGL's depth)
-   - 8.3 particles, clouds, weather, block outline / breaking: the whole world in Metal, one composite per frame
-   - Anything not yet ported must keep working through OpenGL (fallback), and key O must still switch it all back.
+## Milestones (mc26.3)
+26.0 Project on 26.3: builds with Java 25, loads with Sodium 0.9, the .dylib loads and the Metal device is logged.
+26.1 Metal backend registered: creates the window (SDL, CAMetalLayer), a surface that presents, and clears the
+     screen to a color. Everything else still missing, so the game may stop after that; fallback must work.
+26.2 Resources: buffers, textures, samplers, copies, fences; render passes with clears.
+26.3 Pipelines: SPIR-V -> MSL (SPIRV-Cross), vertex layouts, blend/depth/cull, uniforms (UBOs, push constants),
+     draws. Goal: title screen and menus render correctly.
+26.4 The world in vanilla rendering (test without Sodium first): terrain, entities, sky, particles, post effects.
+26.5 Sodium on Metal: its draw path (multiDrawIndexed etc.) on the Metal render pass.
+26.6 Performance vs Sodium on OpenGL/Vulkan; then release 0.2.0.

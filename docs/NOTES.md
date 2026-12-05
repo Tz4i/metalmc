@@ -477,7 +477,32 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
 - Checked the release jar: mixin targets remapped to intermediary in the class files (no refmap needed with
   this Loom), the dylib links only system frameworks, ad-hoc signed, minos 12.0 (only tested on macOS 27).
 
+## Port to Minecraft 26.3 (branch mc26.3, started 2026-12-05)
+Decided: full Metal graphics backend (not the 1.20.1 hybrid), branch per Minecraft version (`mc1.20.1` keeps
+0.1.x). Plan and milestones in CLAUDE.md on this branch.
+
+Findings before starting:
+- 26.3's renderer is "renderpearl" (`com.mojang.renderpearl`): a WebGPU-like API with OpenGL and Vulkan backends.
+  Backend interfaces are small (~350 lines: GpuDeviceBackend, CommandEncoderBackend, RenderPassBackend,
+  GpuSurfaceBackend, BackendRenderPipeline, GpuBackend); each existing backend is ~5000 lines.
+- Backends are tried in the order of `PreferredGraphicsApi.getBackendsToTry()` (GL then Vulkan by default);
+  a failing backend (BackendCreationException) falls through to the next one. Each backend creates the window.
+- Shaders reach the backend as SPIR-V (the frontend compiles GLSL with shaderc). The game ships `lwjgl-spvc`
+  (SPIRV-Cross; its GL backend uses it to make GLSL), which can also emit MSL.
+- Sodium 0.9.4 draws through renderpearl (RenderPass.multiDrawIndexed etc.) with `DrawBackend` OPENGL or
+  VK_* (chosen by `instanceof VulkanDevice`); chunk vertex data is still on the CPU before upload
+  (RenderRegionManager.uploadResults). Ciderlight (Metal backend for 26.3) declares `breaks: sodium`.
+
+### 26.0 done (2026-12-05)
+- Build: plugin `net.fabricmc.fabric-loom` (no remap, no mappings), Java 25 toolchain, Fabric API 0.169.0+26.3,
+  Sodium mc26.3-0.9.4-beta.3 from the Modrinth maven, `--enable-native-access=ALL-UNNAMED` in dev runs.
+- All 1.20.1 Java code removed from this branch (it lives on mc1.20.1); kept: entrypoint, config, native
+  loading. The Objective-C and .metal files are still there (unused for now, to reuse).
+- Game starts: Sodium 0.9.4 loads, libmetalmc.dylib loads, `Metal device: Apple M4 ...` logged; the game runs on
+  OpenGL ("4.1 Metal" = Apple's GL). Our client init runs before the backend is chosen.
+
 ## Next step
+- mc26.3: milestone 26.1, the Metal backend registered (window + CAMetalLayer surface, clear to a color).
 - Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
   Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
