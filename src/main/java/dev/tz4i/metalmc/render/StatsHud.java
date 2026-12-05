@@ -78,8 +78,10 @@ public final class StatsHud {
 								MetalOverlay.animatedRegionsPerSecond(), MetalOverlay.syncMode().label())
 						: "Terrain: " + (MetalOverlay.hasFailed() ? "OpenGL (Metal FAILED, see log)" : MetalOverlay.mode().label()),
 				metal ? FrameTimings.shortLine() : "",
-				metal ? String.format("triangles %.2fM | translucent area %d%% | debug (L): %s",
-						MetalOverlay.lastTriangleCount() / 1.0e6, Math.round(MetalOverlay.lastTranslucentCoverage() * 100),
+				metal ? String.format("triangles %.2fM | translucent %s | debug (L): %s",
+						MetalOverlay.lastTriangleCount() / 1.0e6,
+						MetalOverlay.lastTranslucentMerged() ? "in main pass"
+								: "separate, area " + Math.round(MetalOverlay.lastTranslucentCoverage() * 100) + "%",
 						MetalTerrain.debugMode().label()) : "",
 				metal ? String.format("world: %d draws in Metal | OpenGL from: %s",
 						MetalOverlay.lastWorldDrawCount(), MetalOverlay.lastFlushReason()) : "",

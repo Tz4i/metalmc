@@ -3,6 +3,7 @@
 #pragma once
 
 #import <Metal/Metal.h>
+#include <simd/simd.h>
 #include <stdint.h>
 
 enum {
@@ -18,7 +19,10 @@ enum {
     MMC_WORLD_PROGRAM_ENTITY_SHADOW = 8,
     MMC_WORLD_PROGRAM_EYES = 9,
     MMC_WORLD_PROGRAM_TEXT = 10,
-    MMC_WORLD_PROGRAM_COUNT = 11,
+    MMC_WORLD_PROGRAM_END_PORTAL = 11,            // POSITION format; textures 0 (sky) and 1 (portal)
+    MMC_WORLD_PROGRAM_END_GATEWAY = 12,
+    MMC_WORLD_PROGRAM_LINES = 13,                 // POSITION_COLOR_NORMAL, lines widened to quads (block outline)
+    MMC_WORLD_PROGRAM_COUNT = 14,                 // at most 16 (4 bits of the pipeline cache key)
 };
 
 enum {
@@ -28,11 +32,12 @@ enum {
     MMC_WORLD_FORMAT_POSITION_TEX_COLOR = 3,
     MMC_WORLD_FORMAT_NEW_ENTITY = 4,
     MMC_WORLD_FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5,
-    MMC_WORLD_FORMAT_COUNT = 6,
+    MMC_WORLD_FORMAT_POSITION_COLOR_NORMAL = 6,
+    MMC_WORLD_FORMAT_COUNT = 7,
 };
 
 enum {
-    MMC_WORLD_QUADS = 0,
+    MMC_WORLD_QUADS = 0,           // also Minecraft's LINES: 4 vertices per line segment, drawn as a quad
     MMC_WORLD_TRIANGLES = 1,
     MMC_WORLD_TRIANGLE_STRIP = 2,
     MMC_WORLD_TRIANGLE_FAN = 3,
@@ -74,18 +79,19 @@ typedef struct {
     float fogStart;            // 224
     float fogEnd;              // 228
     uint32_t fogShape;         // 232
-    uint32_t padding0;         // 236
+    float gameTime;            // 236  RenderSystem shader game time
     float light0[4];           // 240  entity light directions (xyz)
     float light1[4];           // 256
     float inverseViewRotation[12]; // 272  3 columns of float3, each padded to 16 bytes (Metal float3x3)
-    uint64_t texture1;         // 320  overlay texture mirror, or 0
+    uint64_t texture1;         // 320  overlay texture mirror (entities) or second sampler (end portal), or 0
     uint64_t texture2;         // 328  lightmap texture mirror, or 0 (see MMC_WORLD_FRAME_LIGHTMAP)
     float polygonOffsetFactor; // 336
     float polygonOffsetUnits;  // 340
     uint32_t indexOffset;      // 344  byte offset of this draw's own indices in the staging buffer
     uint32_t indexCount;       // 348
     uint32_t indexType;        // 352  0 = generated (by mode), 1 = uint16, 2 = uint32 (triangles; sorted quads)
-    uint32_t padding2[7];      // 356
+    float lineWidth;           // 356  RenderSystem shader line width (LINES program)
+    uint32_t padding2[6];      // 360
 } MMCWorldDraw;
 _Static_assert(sizeof(MMCWorldDraw) == 384, "MMCWorldDraw must be 384 bytes");
 
@@ -99,5 +105,6 @@ _Static_assert(sizeof(MMCWorldDraw) == 384, "MMCWorldDraw must be 384 bytes");
 - (NSString *)encodeDraws:(const MMCWorldDraw *)draws count:(int)count staging:(id<MTLBuffer>)staging
                quadIndices:(id<MTLBuffer>)quadIndices quadCapacity:(NSUInteger)quadCapacity
                   lightmap:(id<MTLTexture>)lightmap blockAtlas:(id<MTLTexture>)blockAtlas
+                screenSize:(simd_float2)screenSize
                    encoder:(id<MTLRenderCommandEncoder>)enc;
 @end

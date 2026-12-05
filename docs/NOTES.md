@@ -321,9 +321,25 @@ Measured with the stats HUD (F3 closed). Numbers are FPS at comparable views.
     too), block outline (lines), translucent entity batches ended after translucent terrain, particles, clouds.
   - Gotcha: bumped native ABI without the Java side once -> MetalMC falls back to OpenGL (log says so).
 
+- 8.2c translucent terrain in the main pass + end portal + block outline (2026-12-05), user-verified
+  (water/glass, mobs behind water, end portal looks like vanilla, outline same width; O comparison OK):
+  - If Metal's pass is still pending at Sodium's renderLayer(TRANSLUCENT), the translucent draws are appended to
+    the same draw list as pass 3 (`MetalTerrain.appendTranslucent`) and drawn in the same render pass: no GL depth
+    copy, no second Metal command buffer, no second composite. Pipeline variant 3 = translucent without the
+    glDepth test (function constant 2 `kGlDepthTest`). Order in the pass: world [0, beforeTerrain) (sky),
+    opaque terrain, world [.., beforeTranslucent), translucent terrain, world [beforeTranslucent, ..) (ABI 19).
+    If OpenGL drew something before (pass flushed early), the old separate translucent pass still runs.
+    HUD: `translucent in main pass` vs `translucent separate, area N%`.
+  - End portal / gateway (programs 11/12, POSITION format): own MSL, screen-space layers, game time in the
+    record at 236 (was padding); texture 1 now also bound to the fragment stage.
+  - rendertype_lines (program 13, POSITION_COLOR_NORMAL, format 6): Mode.LINES is 4 vertices per segment
+    (BufferBuilder duplicates each end point) drawn with quad indices; the vertex function widens by vertex_id
+    parity. Line width at record 356; screen size = frame size, bound at vertex buffer 4.
+    The block outline was the draw that ended Metal's pass early (it comes before translucent terrain).
+  - Gotcha: the terrain state is re-set after world draws, including depth bias (a polygon-offset draw could
+    leave it on).
+
 ## Next step
-- Decision (user, 2026-12-02): Metal draws ALL terrain by default, including translucent, accepting the
-  ~0.9 ms/frame cost until milestone 7. (OpenGL fallback for everything: key O.)
-- 8.2: entities and block entities in Metal (NEW_ENTITY format; entity_cutout(_no_cull), entity_solid,
-  entity_translucent(_cull), eyes, entity_shadow, text, end_portal...): needs lightmap + overlay textures,
-  normals/lighting (Light0/Light1 directions), per-RenderType state. Then translucent no longer needs GL depth.
+- 8.3: particles, clouds, weather (rain/snow), block breaking (crumbling), then the remaining OpenGL draws the
+  HUD line `OpenGL from:` names; goal: one composite per frame. Use the census (N) to see what is left.
+- Then measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K).

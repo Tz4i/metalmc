@@ -19,9 +19,13 @@ final class WorldFormats {
 	static final int PROGRAM_ENTITY_SHADOW = 8;
 	static final int PROGRAM_EYES = 9;
 	static final int PROGRAM_TEXT = 10;
+	static final int PROGRAM_END_PORTAL = 11;
+	static final int PROGRAM_END_GATEWAY = 12;
+	static final int PROGRAM_LINES = 13;
 
 	static final int FORMAT_NEW_ENTITY = 4;
 	static final int FORMAT_POSITION_COLOR_TEX_LIGHTMAP = 5;
+	static final int FORMAT_POSITION_COLOR_NORMAL = 6;
 
 	private WorldFormats() {
 	}
@@ -34,13 +38,15 @@ final class WorldFormats {
 		if (format == DefaultVertexFormat.POSITION_TEX_COLOR) return 3;
 		if (format == DefaultVertexFormat.NEW_ENTITY) return FORMAT_NEW_ENTITY;
 		if (format == DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP) return FORMAT_POSITION_COLOR_TEX_LIGHTMAP;
+		if (format == DefaultVertexFormat.POSITION_COLOR_NORMAL) return FORMAT_POSITION_COLOR_NORMAL;
 		return -1;
 	}
 
 	/** Primitive mode id, or -1 if unsupported. */
 	static int mode(VertexFormat.Mode mode) {
 		return switch (mode) {
-			case QUADS -> 0;
+			// LINES: BufferBuilder stores every end point twice, so a segment is 4 vertices drawn as a quad.
+			case QUADS, LINES -> 0;
 			case TRIANGLES -> 1;
 			case TRIANGLE_STRIP -> 2;
 			case TRIANGLE_FAN -> 3;
@@ -51,16 +57,19 @@ final class WorldFormats {
 	/** The vertex format a program's Metal shader reads. */
 	static int formatOf(int program) {
 		if (program <= PROGRAM_POSITION_TEX_COLOR) return program;
+		if (program == PROGRAM_END_PORTAL || program == PROGRAM_END_GATEWAY) return PROGRAM_POSITION;
+		if (program == PROGRAM_LINES) return FORMAT_POSITION_COLOR_NORMAL;
 		return program == PROGRAM_TEXT ? FORMAT_POSITION_COLOR_TEX_LIGHTMAP : FORMAT_NEW_ENTITY;
 	}
 
-	/** Whether the program samples texture 0 / the overlay (texture 1) / the lightmap (texture 2). */
+	/** Whether the program samples texture 0 / texture 1 (entity overlay, end portal) / the lightmap (texture 2). */
 	static boolean usesTexture0(int program) {
 		return program >= PROGRAM_POSITION_TEX;
 	}
 
-	static boolean usesOverlay(int program) {
-		return program == PROGRAM_ENTITY_OVERLAY_CUTOUT || program == PROGRAM_ENTITY_OVERLAY_SOLID;
+	static boolean usesTexture1(int program) {
+		return program == PROGRAM_ENTITY_OVERLAY_CUTOUT || program == PROGRAM_ENTITY_OVERLAY_SOLID
+				|| program == PROGRAM_END_PORTAL || program == PROGRAM_END_GATEWAY;
 	}
 
 	static boolean usesLightmap(int program) {
@@ -86,6 +95,9 @@ final class WorldFormats {
 		if (shader == GameRenderer.getRendertypeEntityShadowShader()) return PROGRAM_ENTITY_SHADOW;
 		if (shader == GameRenderer.getRendertypeEyesShader()) return PROGRAM_EYES;
 		if (shader == GameRenderer.getRendertypeTextShader()) return PROGRAM_TEXT;
+		if (shader == GameRenderer.getRendertypeEndPortalShader()) return PROGRAM_END_PORTAL;
+		if (shader == GameRenderer.getRendertypeEndGatewayShader()) return PROGRAM_END_GATEWAY;
+		if (shader == GameRenderer.getRendertypeLinesShader()) return PROGRAM_LINES;
 		if (shader == GameRenderer.getPositionShader()) return PROGRAM_POSITION;
 		if (shader == GameRenderer.getPositionColorShader()) return PROGRAM_POSITION_COLOR;
 		if (shader == GameRenderer.getPositionTexShader()) return PROGRAM_POSITION_TEX;

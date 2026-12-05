@@ -2,7 +2,7 @@
 // Copyright 2026 Tz4i. Licensed under the Apache License, Version 2.0.
 //
 // Java captures a draw (vertex data, matrices, shader color, fog, texture, and the OpenGL blend / depth /
-// cull state that was set for it) into a fixed 256-byte MMCWorldDraw record instead of letting OpenGL draw
+// cull state that was set for it) into a fixed 384-byte MMCWorldDraw record instead of letting OpenGL draw
 // it. Here those records are replayed into a Metal render encoder with matching pipeline state.
 
 #import <Metal/Metal.h>
@@ -71,6 +71,9 @@ static NSString *const kFragmentFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"entity_shadow_fragment",
     @"entity_eyes_fragment",
     @"text_fragment",
+    @"end_portal_fragment",
+    @"end_gateway_fragment",
+    @"lines_fragment",
 };
 
 static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
@@ -79,6 +82,8 @@ static NSString *const kVertexFunctions[MMC_WORLD_PROGRAM_COUNT] = {
     @"entity_lit_vertex", @"entity_lit_vertex",
     @"entity_plain_vertex", @"entity_plain_vertex",
     @"text_vertex",
+    @"end_portal_vertex", @"end_portal_vertex",
+    @"lines_vertex",
 };
 
 // Which shader attributes each program's vertex function reads (bit i = attribute i:
@@ -87,6 +92,8 @@ static const uint32_t kProgramAttributes[MMC_WORLD_PROGRAM_COUNT] = {
     0x07, 0x07, 0x07, 0x07,
     0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F,
     0x17,
+    0x01, 0x01,
+    0x23,
 };
 
 // Vertex layouts: { stride, color, uv0, uv1, uv2, normal } byte offsets (-1 = not in this format);
@@ -98,6 +105,7 @@ static const int kFormats[MMC_WORLD_FORMAT_COUNT][6] = {
     { 24, 20, 12, -1, -1, -1 },   // POSITION_TEX_COLOR
     { 36, 12, 16, 24, 28, 32 },   // NEW_ENTITY
     { 28, 12, 16, -1, 24, -1 },   // POSITION_COLOR_TEX_LIGHTMAP
+    { 20, 12, -1, -1, -1, 16 },   // POSITION_COLOR_NORMAL (+ 1 byte padding)
 };
 
 // Constant defaults for attributes a layout does not have (bound at buffer index 3).
@@ -274,6 +282,7 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t program, uint32_t for
 - (NSString *)encodeDraws:(const MMCWorldDraw *)draws count:(int)count staging:(id<MTLBuffer>)staging
                quadIndices:(id<MTLBuffer>)quadIndices quadCapacity:(NSUInteger)quadCapacity
                   lightmap:(id<MTLTexture>)lightmap blockAtlas:(id<MTLTexture>)blockAtlas
+                screenSize:(simd_float2)screenSize
                    encoder:(id<MTLRenderCommandEncoder>)enc {
     [enc setFrontFacingWinding:MTLWindingCounterClockwise];
     [enc setVertexBytes:&kDefaults length:sizeof(kDefaults) atIndex:3];
@@ -307,12 +316,20 @@ static MTLVertexDescriptor *worldVertexDescriptor(uint32_t program, uint32_t for
             [enc setFragmentSamplerState:_samplers[samplerIndex] atIndex:0];
         }
         if (d->texture1 != 0) {
-            [enc setVertexTexture:(__bridge id<MTLTexture>)(void *)(uintptr_t)d->texture1 atIndex:1];
+            // Entities read it in the vertex function (overlay), the end portal in the fragment function.
+            id<MTLTexture> texture1 = (__bridge id<MTLTexture>)(void *)(uintptr_t)d->texture1;
+            [enc setVertexTexture:texture1 atIndex:1];
+            [enc setFragmentTexture:texture1 atIndex:1];
         }
         if (d->flags & MMC_WORLD_FRAME_LIGHTMAP) {
             [enc setVertexTexture:lightmap atIndex:2];
         } else if (d->texture2 != 0) {
             [enc setVertexTexture:(__bridge id<MTLTexture>)(void *)(uintptr_t)d->texture2 atIndex:2];
+        }
+        if (d->program == MMC_WORLD_PROGRAM_LINES) {
+            // LineParams in world.metal: screen size in pixels (Minecraft's ScreenSize) and line width.
+            float line[4] = { screenSize.x, screenSize.y, d->lineWidth, 0.0f };
+            [enc setVertexBytes:line length:sizeof(line) atIndex:4];
         }
         if (d->flags & MMC_WORLD_POLYGON_OFFSET) {
             [enc setDepthBias:d->polygonOffsetUnits slopeScale:d->polygonOffsetFactor clamp:0];

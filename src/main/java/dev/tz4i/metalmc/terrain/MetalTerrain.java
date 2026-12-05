@@ -42,12 +42,19 @@ public final class MetalTerrain {
 	/** Opaque passes, drawn together: solid and cutout. Translucent (2) is drawn later in the frame. */
 	private static final int[] PASSES = { 0, 1 };
 	private static final int TRANSLUCENT_PASS = 2;
+	/**
+	 * Translucent draws appended to the opaque pass ({@link #appendTranslucent}): same meshes as pass 2, but the
+	 * native side uses a pipeline that does not test against OpenGL's depth (nothing was drawn by OpenGL).
+	 */
+	private static final int MERGED_TRANSLUCENT_PASS = 3;
 
 	private static final Matrix4f VIEW_PROJECTION = new Matrix4f();
 	/** FrameUniforms in terrain.metal (28 floats; see the offsets listed there). */
 	private static final float[] UNIFORMS = new float[28];
 	private static ByteBuffer drawList = ByteBuffer.allocateDirect(DRAW_STRIDE * 4096).order(ByteOrder.nativeOrder());
 	private static int drawCount;
+	/** Draws in the list before the appended translucent ones (= drawCount if none were appended). */
+	private static int opaqueDrawCount;
 	private static int sectionCount;
 	private static long quadCount;
 
@@ -156,6 +163,35 @@ public final class MetalTerrain {
 			drawCount = 0;
 			quadCount = 0;
 		}
+		opaqueDrawCount = drawCount;
+	}
+
+	/**
+	 * Appends this frame's translucent draws (far to near) to the opaque draw list prepared by {@link #prepare},
+	 * so Metal draws them in the same pass (milestone 8.2c). Returns the number of quads appended.
+	 */
+	public static long appendTranslucent() {
+		long quadsBefore = quadCount;
+		if (debugMode != DebugMode.NO_DRAWS) {
+			for (int i = visibleCount - 1; i >= 0; i--) {
+				MetalChunkStore.SectionMesh mesh = MetalChunkStore.meshes(TRANSLUCENT_PASS).get(visibleKeys[i]);
+				if (mesh != null) {
+					addDraws(mesh, MERGED_TRANSLUCENT_PASS, visibleFacingMasks[i],
+							visibleOffsets[i * 3], visibleOffsets[i * 3 + 1], visibleOffsets[i * 3 + 2]);
+				}
+			}
+		}
+		return quadCount - quadsBefore;
+	}
+
+	/** Removes the draws added by {@link #appendTranslucent} again (after an error while appending). */
+	public static void dropAppended() {
+		drawCount = opaqueDrawCount;
+	}
+
+	/** Draws before the appended translucent ones; equals {@link #drawCount} if none were appended. */
+	public static int opaqueDrawCount() {
+		return opaqueDrawCount;
 	}
 
 	/**
@@ -165,6 +201,7 @@ public final class MetalTerrain {
 	public static void prepareTranslucent(int screenWidth, int screenHeight) {
 		computeUniforms();
 		drawCount = 0;
+		opaqueDrawCount = 0;
 		quadCount = 0;
 		drawList.clear();
 		rectMinX = Float.POSITIVE_INFINITY;

@@ -68,6 +68,8 @@ public final class WorldCapture {
 	private static boolean pending;
 	/** Records captured before the terrain (the sky); the rest are drawn after it. */
 	private static int beforeTerrain;
+	/** Records captured before the translucent terrain, if Metal draws it in the same pass; else -1. */
+	private static int beforeTranslucent = -1;
 	private static boolean skyStarted;
 	private static boolean failedThisFrame;
 	private static boolean loggedFailure;
@@ -115,6 +117,16 @@ public final class WorldCapture {
 		return pending;
 	}
 
+	/** The translucent terrain joins the pending pass here: records captured so far are drawn before it. */
+	public static void markTranslucent() {
+		beforeTranslucent = drawCount;
+	}
+
+	/** Number of records (from the start) that Metal draws before the translucent terrain (all if none merged). */
+	public static int beforeTranslucent() {
+		return beforeTranslucent < 0 ? drawCount : Math.min(beforeTranslucent, drawCount);
+	}
+
 	/** Number of records (from the start) that Metal draws before the terrain. */
 	public static int beforeTerrain() {
 		return pending || drawCount > 0 ? Math.min(beforeTerrain, drawCount) : 0;
@@ -133,6 +145,7 @@ public final class WorldCapture {
 		drawCount = 0;
 		stagingLength = 0;
 		beforeTerrain = 0;
+		beforeTranslucent = -1;
 		pending = false;
 		skyStarted = false;
 		failedThisFrame = false;
@@ -232,10 +245,10 @@ public final class WorldCapture {
 				flags |= mirror.repeat() ? FLAG_REPEAT : 0;
 			}
 		}
-		if (WorldFormats.usesOverlay(program)) {
+		if (WorldFormats.usesTexture1(program)) {
 			TextureMirror.Mirror mirror = TextureMirror.get(RenderSystem.getShaderTexture(1));
 			if (mirror == null) {
-				return notCaptured("overlay texture could not be mirrored");
+				return notCaptured("texture 1 could not be mirrored");
 			}
 			texture1 = mirror.texture();
 		}
@@ -303,6 +316,7 @@ public final class WorldCapture {
 		b.putFloat(base + 224, RenderSystem.getShaderFogStart());
 		b.putFloat(base + 228, RenderSystem.getShaderFogEnd());
 		b.putInt(base + 232, RenderSystem.getShaderFogShape().getIndex());
+		b.putFloat(base + 236, RenderSystem.getShaderGameTime());
 		Vector3f[] lights = RenderSystemAccessor.metalmc$getShaderLightDirections();
 		putVector(b, base + 240, lights[0]);
 		putVector(b, base + 256, lights[1]);
@@ -316,6 +330,7 @@ public final class WorldCapture {
 			b.putFloat(base + 336, GL11.glGetFloat(GL11.GL_POLYGON_OFFSET_FACTOR));
 			b.putFloat(base + 340, GL11.glGetFloat(GL11.GL_POLYGON_OFFSET_UNITS));
 		}
+		b.putFloat(base + 356, RenderSystem.getShaderLineWidth());
 		drawCount++;
 		return true;
 	}

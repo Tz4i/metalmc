@@ -21,7 +21,7 @@ struct WorldUniforms {
     float fogStart;
     float fogEnd;
     uint fogShape;             // 0 = sphere, 1 = cylinder
-    uint padding;
+    float gameTime;            // RenderSystem shader game time (0..1 over a Minecraft day)
     float4 light0;             // entity lighting directions (xyz)
     float4 light1;
     float3x3 inverseViewRotation;
@@ -276,4 +276,118 @@ fragment WorldFragmentOut text_fragment(EntityVertexOut in [[stage_in]], constan
         discard_fragment();
     }
     return worldOut(worldLinearFog(color, in.fogDistance, u), in.position);
+}
+
+// ---- end portal / end gateway (block entities) ----
+// The surface shows two textures in screen space: a dim star field, plus layers of the portal texture, each
+// rotated, scaled and scrolled over time by its own amount, and tinted by its own color. Only the position
+// is used from the vertices; texture coordinates come from the clip-space position.
+
+struct EndPortalVertexIn {
+    float3 position [[attribute(0)]];
+};
+
+struct EndPortalVertexOut {
+    float4 position [[position]];
+    float3 screen;   // (x, y, w): x/w and y/w are 0..1 across the screen, y up (like OpenGL)
+};
+
+vertex EndPortalVertexOut end_portal_vertex(EndPortalVertexIn in [[stage_in]], constant WorldUniforms &u [[buffer(1)]]) {
+    EndPortalVertexOut out;
+    out.position = u.projection * u.modelView * float4(in.position, 1.0);
+    // Interpolated undivided, divided per fragment: perspective-correct screen coordinates.
+    out.screen = float3(0.5 * (out.position.xy + out.position.w), out.position.w);
+    return out;
+}
+
+// Tint of the star field (index 0) and of portal layer i + 1 (index i).
+constant float3 kEndPortalTints[16] = {
+    float3(0.022087, 0.098399, 0.110818), float3(0.011892, 0.095924, 0.089485),
+    float3(0.027636, 0.101689, 0.100326), float3(0.046564, 0.109883, 0.114838),
+    float3(0.064901, 0.117696, 0.097189), float3(0.063761, 0.086895, 0.123646),
+    float3(0.084817, 0.111994, 0.166380), float3(0.097489, 0.154120, 0.091064),
+    float3(0.106152, 0.131144, 0.195191), float3(0.097721, 0.110188, 0.187229),
+    float3(0.133516, 0.138278, 0.148582), float3(0.070006, 0.243332, 0.235792),
+    float3(0.196766, 0.142899, 0.214696), float3(0.047281, 0.315338, 0.321970),
+    float3(0.204675, 0.390010, 0.302066), float3(0.080955, 0.314821, 0.661491),
+};
+
+// Texture coordinates of portal layer `layer` (1-based) for screen position `s` (0..1).
+static float2 endPortalLayerUV(float2 s, float layer, float gameTime) {
+    float angle = (layer * layer * 4321.0 + layer * 9.0) * 2.0 * (M_PI_F / 180.0);
+    float c = cos(angle);
+    float n = sin(angle);
+    float scale = (4.5 - layer / 4.0) * 2.0;
+    float2 rotated = scale * float2(s.x * c - s.y * n, s.x * n + s.y * c);
+    float2 scrolled = rotated + float2(17.0 / layer, (2.0 + layer / 1.5) * (gameTime * 1.5));
+    return scrolled * 0.5 + 0.25;
+}
+
+static WorldFragmentOut endPortalColor(EndPortalVertexOut in, constant WorldUniforms &u, int layers,
+                                       texture2d<float> sky, texture2d<float> portal) {
+    // Both textures: nearest texels, repeating (the layer coordinates keep growing with time).
+    constexpr sampler smp(filter::nearest, address::repeat);
+    float2 s = in.screen.xy / in.screen.z;
+    float3 color = sky.sample(smp, s).rgb * kEndPortalTints[0];
+    for (int i = 0; i < layers; i++) {
+        color += portal.sample(smp, endPortalLayerUV(s, float(i + 1), u.gameTime)).rgb * kEndPortalTints[i];
+    }
+    return worldOut(float4(color, 1.0), in.position);
+}
+
+fragment WorldFragmentOut end_portal_fragment(EndPortalVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]],
+                                              texture2d<float> sky [[texture(0)]], texture2d<float> portal [[texture(1)]]) {
+    return endPortalColor(in, u, 15, sky, portal);
+}
+
+fragment WorldFragmentOut end_gateway_fragment(EndPortalVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]],
+                                               texture2d<float> sky [[texture(0)]], texture2d<float> portal [[texture(1)]]) {
+    return endPortalColor(in, u, 16, sky, portal);
+}
+
+// ---- lines (block outline, ...) ----
+// Minecraft stores each line segment as 4 vertices (both end points twice), with the segment's direction in
+// the normal, and draws them as quads: each vertex is pushed sideways in screen space, even vertices to one
+// side and odd ones to the other, so the line is LineWidth pixels wide whatever its distance.
+
+struct LinesVertexIn {
+    float3 position [[attribute(0)]];
+    float4 color    [[attribute(1)]];
+    float3 normal   [[attribute(5)]];
+};
+
+struct LineParams {
+    float2 screenSize;   // pixels
+    float lineWidth;     // pixels
+    float padding;
+};
+
+vertex WorldVertexOut lines_vertex(LinesVertexIn in [[stage_in]], uint vertexId [[vertex_id]],
+                                   constant WorldUniforms &u [[buffer(1)]], constant LineParams &line [[buffer(4)]]) {
+    // Pulled slightly towards the camera, so an outline wins against the block faces it surrounds.
+    const float shrink = 1.0 - 1.0 / 256.0;
+    float4 viewStart = u.modelView * float4(in.position, 1.0);
+    float4 viewEnd = u.modelView * float4(in.position + in.normal, 1.0);
+    float4 clipStart = u.projection * float4(viewStart.xyz * shrink, viewStart.w);
+    float4 clipEnd = u.projection * float4(viewEnd.xyz * shrink, viewEnd.w);
+    float3 ndcStart = clipStart.xyz / clipStart.w;
+    float2 ndcEnd = clipEnd.xy / clipEnd.w;
+
+    float2 direction = normalize((ndcEnd - ndcStart.xy) * line.screenSize);
+    float2 offset = float2(-direction.y, direction.x) * line.lineWidth / line.screenSize;
+    if (offset.x < 0.0) {
+        offset = -offset;   // same side for both ends of the segment
+    }
+    float side = (vertexId & 1u) == 0u ? 1.0 : -1.0;
+
+    WorldVertexOut out;
+    out.position = float4((ndcStart + float3(offset * side, 0.0)) * clipStart.w, clipStart.w);
+    out.color = in.color;
+    out.uv = float2(0.0);
+    out.fogDistance = worldFogDistance(u.modelView, in.position, u.fogShape);
+    return out;
+}
+
+fragment WorldFragmentOut lines_fragment(WorldVertexOut in [[stage_in]], constant WorldUniforms &u [[buffer(1)]]) {
+    return worldOut(worldLinearFog(in.color * u.colorModulator, in.fogDistance, u), in.position);
 }

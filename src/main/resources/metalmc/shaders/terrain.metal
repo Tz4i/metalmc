@@ -56,6 +56,9 @@ constant bool kAlphaTest [[function_constant(0)]];
 // Set for the translucent pass: output premultiplied alpha (texture alpha) for blending, like vanilla's
 // translucent shader (no alpha test there either).
 constant bool kTranslucent [[function_constant(1)]];
+// Set for the separate translucent pass only: discard fragments behind OpenGL's depth (entities drawn by
+// OpenGL in between). Off when the translucent terrain is drawn in the same pass as everything else.
+constant bool kGlDepthTest [[function_constant(2)]];
 
 static float3 decodePosition(uint2 packed) {
     uint3 high = (uint3(packed.x) >> uint3(0, 10, 20)) & 0x3FFu;
@@ -115,7 +118,7 @@ struct TerrainFragmentOut {
     float depth [[color(1)]];
 };
 
-// Translucent pass only: OpenGL's depth (terrain + entities) at each pixel, already in Metal's row order.
+// Separate translucent pass only: OpenGL's depth (terrain + entities) at each pixel, already in Metal's row order.
 // The hardware depth test runs against Metal's own opaque depth; this adds the entities, which only
 // OpenGL knows about. Small tolerance because OpenGL stored the depth with less precision.
 constant float kEntityDepthTolerance = 1.0 / 1048576.0;
@@ -123,8 +126,8 @@ constant float kEntityDepthTolerance = 1.0 / 1048576.0;
 fragment TerrainFragmentOut terrain_fragment(TerrainVertexOut in [[stage_in]],
                                              constant FrameUniforms &frame [[buffer(1)]],
                                              texture2d<float> blockAtlas [[texture(0)]],
-                                             texture2d<float, access::read> glDepth [[texture(1), function_constant(kTranslucent)]]) {
-    if (kTranslucent && in.position.z > glDepth.read(uint2(in.position.xy)).r + kEntityDepthTolerance) {
+                                             texture2d<float, access::read> glDepth [[texture(1), function_constant(kGlDepthTest)]]) {
+    if (kGlDepthTest && in.position.z > glDepth.read(uint2(in.position.xy)).r + kEntityDepthTolerance) {
         discard_fragment();
     }
     // Minecraft's block atlas: nearest texels, linear blend between mip levels.

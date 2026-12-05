@@ -173,6 +173,8 @@ public final class MetalOverlay {
 	 * @return true if Metal draws the opaque terrain (Sodium must skip its solid and cutout draws)
 	 */
 	public static boolean drawOpaqueTerrain(SortedRenderLists visible) {
+		translucentMerged = false;
+		opaqueDrawnThisFrame = false;
 		if (pendingOpaque) {
 			// A frame that never reached its flush (interrupted): drop it.
 			pendingOpaque = false;
@@ -251,7 +253,9 @@ public final class MetalOverlay {
 			lastWorldDrawCount = WorldCapture.drawCount();
 			String error = MetalNative.nativeFrameDrawTerrain(frame, targetIndex, syncMode.nativeValue,
 					MetalTerrain.uniforms(), MetalTerrain.drawList(), MetalTerrain.drawCount(),
+					MetalTerrain.opaqueDrawCount(),
 					WorldCapture.draws(), WorldCapture.drawCount(), WorldCapture.beforeTerrain(),
+					WorldCapture.beforeTranslucent(),
 					WorldCapture.staging(), WorldCapture.stagingLength(),
 					CLEAR, NATIVE_TIMINGS);
 			WorldCapture.reset();
@@ -261,9 +265,9 @@ public final class MetalOverlay {
 			FrameTimings.encode = FrameTimings.smooth(FrameTimings.encode, NATIVE_TIMINGS[0]);
 			FrameTimings.waitGpu = FrameTimings.smooth(FrameTimings.waitGpu, NATIVE_TIMINGS[1]);
 			FrameTimings.gpu = FrameTimings.smooth(FrameTimings.gpu, NATIVE_TIMINGS[2]);
-			lastDrawCount = MetalTerrain.drawCount();
+			lastDrawCount = MetalTerrain.opaqueDrawCount();
 			lastSectionCount = MetalTerrain.sectionCount();
-			lastQuadCount = MetalTerrain.quadCount();
+			lastQuadCount = MetalTerrain.quadCount() - (translucentMerged ? lastTranslucentQuadCount : 0);
 
 			// Into the main framebuffer, even if the draw that triggered the flush targets another one.
 			long t2 = System.nanoTime();
@@ -292,6 +296,46 @@ public final class MetalOverlay {
 	}
 
 	private static final int[] VIEWPORT = new int[4];
+
+	/** True if this frame's translucent terrain was added to the pending Metal pass (no separate pass). */
+	private static boolean translucentMerged;
+
+	/** Whether the last frame drew its translucent terrain inside the main Metal pass, for the HUD. */
+	public static boolean lastTranslucentMerged() {
+		return translucentMerged;
+	}
+
+	/**
+	 * Called when Sodium is about to draw the TRANSLUCENT pass. If Metal's opaque pass is still pending
+	 * (OpenGL has drawn nothing in the world since the terrain), the translucent terrain simply joins it:
+	 * same pass, same depth buffer, no copy of OpenGL's depth and no second composite (milestone 8.2c).
+	 * Otherwise the pending pass (if any) is flushed and the separate translucent pass runs.
+	 *
+	 * @return true if Metal draws the translucent terrain (Sodium must skip its translucent draw)
+	 */
+	public static boolean renderTranslucentTerrain() {
+		translucentMerged = false;
+		if (pendingOpaque && !failed && mode == Mode.METAL && !Minecraft.useShaderTransparency()) {
+			try {
+				int before = MetalTerrain.drawCount();
+				lastTranslucentQuadCount = MetalTerrain.appendTranslucent();
+				lastTranslucentDrawCount = MetalTerrain.drawCount() - before;
+				lastTranslucentCoverage = 0;
+				WorldCapture.markTranslucent();
+				translucentMerged = true;
+				FrameTimings.translucent = FrameTimings.smooth(FrameTimings.translucent, 0);
+				FrameTimings.translucentGpu = FrameTimings.smooth(FrameTimings.translucentGpu, 0);
+				// The opaque pass flag of the separate path: nothing left to do for this frame.
+				opaqueDrawnThisFrame = false;
+				return true;
+			} catch (Throwable t) {
+				MetalMC.LOGGER.error("Could not add the translucent terrain to Metal's pass; drawing it separately", t);
+				MetalTerrain.dropAppended();
+			}
+		}
+		flushOpaque("translucent terrain");
+		return drawTranslucentTerrain();
+	}
 
 	/**
 	 * Called when Sodium is about to draw the TRANSLUCENT pass, with {@link TerrainCamera} captured again.

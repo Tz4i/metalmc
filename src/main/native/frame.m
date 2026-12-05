@@ -102,6 +102,8 @@ static const NSUInteger kTileSize = 16;  // must match kTileSize in terrain.meta
 @property(nonatomic, strong) id<MTLRenderPipelineState> solidPipeline;   // fragment shader without discard
 @property(nonatomic, strong) id<MTLRenderPipelineState> cutoutPipeline;  // fragment shader with alpha test
 @property(nonatomic, strong) id<MTLRenderPipelineState> translucentPipeline;  // premultiplied alpha blending
+// Same, without the test against OpenGL's depth: translucent terrain drawn inside the main pass (pass 3).
+@property(nonatomic, strong) id<MTLRenderPipelineState> mergedTranslucentPipeline;
 @property(nonatomic, strong) id<MTLComputePipelineState> tileCopyPipeline;    // translucent tile copy-out
 @property(nonatomic, strong) MMCWorldRenderer *worldRenderer;                 // captured world draws (sky, ...)
 @property(nonatomic, strong) id<MTLTexture> transPrivColor;  // private BGRA8, translucent layer before copy-out
@@ -191,17 +193,24 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
 
         // Terrain pipeline variants, specialised with function constants:
         //   0 solid: no alpha test (keeps hidden surface removal), 1 cutout: alpha test,
-        //   2 translucent: premultiplied output with alpha blending.
-        id<MTLRenderPipelineState> pipelines[3] = { nil, nil, nil };
-        for (int variant = 0; variant < 3; variant++) {
+        //   2 translucent: premultiplied output with alpha blending, tested against OpenGL's depth (separate pass),
+        //   3 translucent drawn inside the main pass (no OpenGL depth to test against).
+        id<MTLRenderPipelineState> pipelines[4] = { nil, nil, nil, nil };
+        static NSString *const labels[4] = {
+            @"metalmc terrain solid", @"metalmc terrain cutout", @"metalmc terrain translucent",
+            @"metalmc terrain translucent (merged)",
+        };
+        for (int variant = 0; variant < 4; variant++) {
             MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
             bool alphaTest = variant == 1;
-            bool translucent = variant == 2;
+            bool translucent = variant >= 2;
+            bool glDepthTest = variant == 2;
             [constants setConstantValue:&alphaTest type:MTLDataTypeBool atIndex:0];
             [constants setConstantValue:&translucent type:MTLDataTypeBool atIndex:1];
+            [constants setConstantValue:&glDepthTest type:MTLDataTypeBool atIndex:2];
 
             MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-            desc.label = variant == 0 ? @"metalmc terrain solid" : variant == 1 ? @"metalmc terrain cutout" : @"metalmc terrain translucent";
+            desc.label = labels[variant];
             desc.vertexFunction = [library newFunctionWithName:@"terrain_vertex"];
             desc.fragmentFunction = [library newFunctionWithName:@"terrain_fragment" constantValues:constants error:&error];
             if (desc.vertexFunction == nil || desc.fragmentFunction == nil) {
@@ -256,6 +265,7 @@ JNIEXPORT jlong JNICALL JNI_FN(nativeFrameCreate)(JNIEnv *env, jclass cls, jlong
         frame.solidPipeline = pipelines[0];
         frame.cutoutPipeline = pipelines[1];
         frame.translucentPipeline = pipelines[2];
+        frame.mergedTranslucentPipeline = pipelines[3];
         frame.tileCopyPipeline = tileCopyPipeline;
         frame.worldRenderer = [[MMCWorldRenderer alloc] initWithDevice:device library:library];
         frame.depthLessEqualWrite = [device newDepthStencilStateWithDescriptor:dd];
@@ -592,7 +602,12 @@ JNIEXPORT void JNICALL JNI_FN(nativeFrameUploadLightmap)(JNIEnv *env, jclass cls
 }
 
 static id<MTLRenderPipelineState> pipelineForPass(MMCFrame *frame, uint32_t pass) {
-    return pass == 0 ? frame.solidPipeline : pass == 1 ? frame.cutoutPipeline : frame.translucentPipeline;
+    switch (pass) {
+        case 0: return frame.solidPipeline;
+        case 1: return frame.cutoutPipeline;
+        case 2: return frame.translucentPipeline;
+        default: return frame.mergedTranslucentPipeline;
+    }
 }
 
 // Shared encoder state for all terrain draws.
@@ -603,6 +618,7 @@ static void setTerrainState(MMCFrame *frame, MMCTarget *target, id<MTLRenderComm
     // Metal's NDC matches OpenGL's (y up), so OpenGL's counter-clockwise front faces carry over.
     [enc setFrontFacingWinding:MTLWindingCounterClockwise];
     [enc setCullMode:MTLCullModeBack];
+    [enc setDepthBias:0 slopeScale:0 clamp:0];  // a captured world draw before may have set polygon offset
     [enc setVertexBytes:uniforms length:28 * sizeof(float) atIndex:1];
     [enc setFragmentBytes:uniforms length:28 * sizeof(float) atIndex:1];
     [enc setVertexTexture:target.lightmap atIndex:0];
@@ -706,21 +722,37 @@ static NSString *commitAndWait(MMCFrame *frame, id<MTLCommandBuffer> cb, jint sy
     return nil;
 }
 
+// Encodes the captured world draws [from, to). Returns nil or an error message.
+static NSString *encodeWorld(MMCFrame *frame, MMCTarget *target, id<MTLRenderCommandEncoder> enc,
+                             const MMCWorldDraw *world, jint from, jint to, id<MTLBuffer> staging) {
+    if (to <= from) {
+        return nil;
+    }
+    return [frame.worldRenderer encodeDraws:world + from count:to - from staging:staging
+                                quadIndices:frame.quadIndices quadCapacity:frame.quadIndexCapacity
+                                   lightmap:target.lightmap blockAtlas:frame.blockAtlas
+                                 screenSize:simd_make_float2((float)frame.width, (float)frame.height)
+                                    encoder:enc];
+}
+
 // Draws the opaque world into target `index` and waits according to `syncMode` (see top of file):
 // first the captured world draws (milestone 8: the sky) in OpenGL's order, then the terrain.
 //   uniforms: 28 floats = FrameUniforms in terrain.metal (view-projection column-major with
 //             Metal's 0..1 depth range, texCoordShrink, fog parameters; see the shader)
-//   drawList: direct ByteBuffer of drawCount MMCDraw entries
+//   drawList: direct ByteBuffer of drawCount MMCDraw entries; the first opaqueDrawCount are solid/cutout,
+//             the rest translucent terrain drawn in this same pass (pass 3, milestone 8.2c)
 //   worldDraws / worldCount: direct ByteBuffer of MMCWorldDraw records (world.h); the first
-//             worldBeforeTerrain of them (the sky) are drawn before the terrain, the rest (entities, ...) after
+//             worldBeforeTerrain of them (the sky) are drawn before the terrain, the ones up to
+//             worldBeforeTranslucent (entities, ...) after the opaque terrain, the rest after the translucent
 //   worldStaging / stagingLength: vertex data of the captured immediate draws
 //   clearColor: 4 floats; alpha 1 when Metal draws the whole background (sky captured), else 0
 //   timings:  out, 3 floats in milliseconds: CPU encode+commit, CPU wait, GPU execution (most recent known)
 // Returns null on success or an error message.
 JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls, jlong framePtr, jint index,
                                                          jint syncMode, jfloatArray uniforms, jobject drawList,
-                                                         jint drawCount, jobject worldDraws, jint worldCount,
-                                                         jint worldBeforeTerrain,
+                                                         jint drawCount, jint opaqueDrawCount,
+                                                         jobject worldDraws, jint worldCount,
+                                                         jint worldBeforeTerrain, jint worldBeforeTranslucent,
                                                          jobject worldStaging, jint stagingLength,
                                                          jfloatArray clearColor, jfloatArray timings) {
     @autoreleasepool {
@@ -784,32 +816,28 @@ JNIEXPORT jstring JNICALL JNI_FN(nativeFrameDrawTerrain)(JNIEnv *env, jclass cls
         cb.label = @"metalmc terrain";
         encodeAtlasUpdates(frame, cb);
         id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+        // Order: world [0, before) (sky), opaque terrain, world [before, beforeTrans) (entities, ...),
+        // translucent terrain (if merged), world [beforeTrans, count) (whatever came after it).
         jint before = MAX(0, MIN(worldBeforeTerrain, worldCount));
-        if (before > 0) {
-            NSString *worldError = [frame.worldRenderer encodeDraws:world count:before staging:staging
-                                                       quadIndices:frame.quadIndices
-                                                      quadCapacity:frame.quadIndexCapacity
-                                                          lightmap:target.lightmap blockAtlas:frame.blockAtlas
-                                                           encoder:enc];
-            if (worldError != nil) {
-                [enc endEncoding];
-                return mmc_jstring(env, worldError);
-            }
+        jint beforeTrans = MAX(before, MIN(worldBeforeTranslucent, worldCount));
+        jint opaque = MAX(0, MIN(opaqueDrawCount, drawCount));
+        NSString *worldError = encodeWorld(frame, target, enc, world, 0, before, staging);
+        if (worldError == nil) {
+            setTerrainState(frame, target, enc, frameUniforms);
+            encodeDraws(frame, enc, draws, opaque);
+            worldError = encodeWorld(frame, target, enc, world, before, beforeTrans, staging);
         }
-        setTerrainState(frame, target, enc, frameUniforms);
-        encodeDraws(frame, enc, draws, drawCount);
-        if (worldCount > before) {
-            NSString *worldError = [frame.worldRenderer encodeDraws:world + before count:worldCount - before
-                                                           staging:staging quadIndices:frame.quadIndices
-                                                      quadCapacity:frame.quadIndexCapacity
-                                                          lightmap:target.lightmap blockAtlas:frame.blockAtlas
-                                                           encoder:enc];
-            if (worldError != nil) {
-                [enc endEncoding];
-                return mmc_jstring(env, worldError);
-            }
+        if (worldError == nil && drawCount > opaque) {
+            setTerrainState(frame, target, enc, frameUniforms);
+            encodeDraws(frame, enc, draws + opaque, drawCount - opaque);
+        }
+        if (worldError == nil) {
+            worldError = encodeWorld(frame, target, enc, world, beforeTrans, worldCount, staging);
         }
         [enc endEncoding];
+        if (worldError != nil) {
+            return mmc_jstring(env, worldError);
+        }
 
         NSString *error = commitAndWait(frame, cb, syncMode, NO, tStart, env, timings);
         return error != nil ? mmc_jstring(env, error) : NULL;
