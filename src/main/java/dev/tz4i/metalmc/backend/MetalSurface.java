@@ -56,18 +56,18 @@ final class MetalSurface implements GpuSurfaceBackend {
 			acquired = false;
 			return;
 		}
-		long t = System.nanoTime();
-		acquired = MetalNative.nativeSurfaceAcquire(surface);
-		MetalStats.acquireNanos += System.nanoTime() - t;
+		acquired = MetalNative.nativeSurfaceAcquire(surface);   // the drawable itself is taken late, in blitFromTexture
 		if (!acquired) {
-			throw new SurfaceException("No drawable from the CAMetalLayer");
+			throw new SurfaceException("CAMetalLayer has no size");
 		}
 	}
 
 	@Override
 	public void blitFromTexture(CommandEncoderBackend commandEncoder, GpuTextureView textureView) {
 		if (acquired) {
+			long t = System.nanoTime();
 			MetalNative.nativeSurfaceBlit(surface, ((MetalCommandEncoder) commandEncoder).handle(), ((MetalTextureView) textureView).handle());
+			MetalStats.acquireNanos += System.nanoTime() - t;   // mostly the nextDrawable wait
 		}
 	}
 

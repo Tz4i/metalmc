@@ -288,6 +288,10 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
 @property(nonatomic, strong) NSMutableArray<id<MTLCommandBuffer>> *inFlight;
 @property(nonatomic, strong) id<MTLBuffer> indexBuffer;
 @property(nonatomic) BOOL pipelineReady;   // false: the bound pipeline failed, draws are skipped
+// Pass merging: an ended pass keeps its render encoder open ("parked"); the next pass continues in it when it uses
+// the same attachments and loads them all. Anything else (blits, other targets, submit) ends it first.
+@property(nonatomic) BOOL renderParked;
+@property(nonatomic, strong) MTLRenderPassDescriptor *renderDesc;
 @end
 
 @implementation MMCEncoder
@@ -308,6 +312,15 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
     if (_render) {
         [_render endEncoding];
         _render = nil;
+    }
+    _renderParked = NO;
+    _renderDesc = nil;
+}
+
+// Ends a pass: the encoder stays open for a following pass on the same attachments.
+- (void)parkRender {
+    if (_render) {
+        _renderParked = YES;
     }
 }
 
@@ -466,18 +479,41 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderTextureToT
     }
 }
 
+// A new pass can continue in the parked encoder when it has exactly the same attachments (texture + level) and
+// loads all of them (a clear would need the load action of a new encoder).
+static BOOL canContinue(MTLRenderPassDescriptor *parked, MTLRenderPassDescriptor *next) {
+    for (int i = 0; i < 8; i++) {
+        MTLRenderPassColorAttachmentDescriptor *a = parked.colorAttachments[i], *b = next.colorAttachments[i];
+        if (a.texture != b.texture || (b.texture && (a.level != b.level || b.loadAction != MTLLoadActionLoad))) {
+            return NO;
+        }
+    }
+    if (parked.depthAttachment.texture != next.depthAttachment.texture || parked.stencilAttachment.texture != next.stencilAttachment.texture) {
+        return NO;
+    }
+    if (next.depthAttachment.texture &&
+        (parked.depthAttachment.level != next.depthAttachment.level || next.depthAttachment.loadAction != MTLLoadActionLoad)) {
+        return NO;
+    }
+    if (next.stencilAttachment.texture && next.stencilAttachment.loadAction != MTLLoadActionLoad) {
+        return NO;
+    }
+    return YES;
+}
+
 // Opens a render encoder. colorViews: 0 = unused slot. clearColors: 4 floats per slot, NaN in the first = load.
 // depthView 0 = none; clearDepth NaN = load. Returns JNI_FALSE if Metal refused the pass.
 static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors, int colorCount, const jfloat *clears, jlong depthView,
                       jdouble clearDepth, jint mip) {
-    [encoder endEncoders];
-    atomic_fetch_add(&mmcRenderEncoders, 1);
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    for (int i = 0; i < 8; i++) {
-        encoder->passColorFormats[i] = MTLPixelFormatInvalid;
+    if (encoder.blit) {
+        [encoder endEncoders];
     }
-    encoder->passDepthFormat = MTLPixelFormatInvalid;
-    encoder->passStencilFormat = MTLPixelFormatInvalid;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLPixelFormat colorFormats[8];
+    MTLPixelFormat depthFormat = MTLPixelFormatInvalid, stencilFormat = MTLPixelFormatInvalid;
+    for (int i = 0; i < 8; i++) {
+        colorFormats[i] = MTLPixelFormatInvalid;
+    }
     encoder.pipelineReady = NO;
     for (int i = 0; i < colorCount; i++) {
         if (!colors[i]) {
@@ -485,7 +521,7 @@ static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors,
         }
         MTLRenderPassColorAttachmentDescriptor *att = pass.colorAttachments[i];
         att.texture = FROM_JAVA(id<MTLTexture>, colors[i]);
-        encoder->passColorFormats[i] = att.texture.pixelFormat;
+        colorFormats[i] = att.texture.pixelFormat;
         att.level = (NSUInteger)mip;
         att.storeAction = MTLStoreActionStore;
         if (clears && !isnan(clears[i * 4])) {
@@ -499,7 +535,7 @@ static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors,
         id<MTLTexture> depth = FROM_JAVA(id<MTLTexture>, depthView);
         BOOL clear = !isnan(clearDepth);
         if (hasDepth(depth.pixelFormat)) {
-            encoder->passDepthFormat = depth.pixelFormat;
+            depthFormat = depth.pixelFormat;
             pass.depthAttachment.texture = depth;
             pass.depthAttachment.level = (NSUInteger)mip;
             pass.depthAttachment.storeAction = MTLStoreActionStore;
@@ -507,7 +543,7 @@ static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors,
             pass.depthAttachment.clearDepth = clear ? clearDepth : 1.0;
         }
         if (hasStencil(depth.pixelFormat)) {
-            encoder->passStencilFormat = depth.pixelFormat;
+            stencilFormat = depth.pixelFormat;
             pass.stencilAttachment.texture = depth;
             pass.stencilAttachment.level = (NSUInteger)mip;
             pass.stencilAttachment.storeAction = MTLStoreActionStore;
@@ -515,6 +551,19 @@ static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors,
             pass.stencilAttachment.clearStencil = 0;
         }
     }
+    if (encoder.render && encoder.renderParked && canContinue(encoder.renderDesc, pass)) {
+        encoder.renderParked = NO;
+        [encoder.render insertDebugSignpost:label];
+        mmcTraceAdd([NSString stringWithFormat:@"  + merged: %@", label]);
+        return YES;   // same attachments, so the recorded formats stay valid
+    }
+    [encoder endEncoders];
+    atomic_fetch_add(&mmcRenderEncoders, 1);
+    for (int i = 0; i < 8; i++) {
+        encoder->passColorFormats[i] = colorFormats[i];
+    }
+    encoder->passDepthFormat = depthFormat;
+    encoder->passStencilFormat = stencilFormat;
     if (mmcTraceArmed) {
         NSMutableString *e = [NSMutableString stringWithFormat:@"PASS %@:", label];
         for (int i = 0; i < 8; i++) {
@@ -534,6 +583,8 @@ static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors,
     }
     encoder.render = [[encoder cmd] renderCommandEncoderWithDescriptor:pass];
     encoder.render.label = label;
+    encoder.renderDesc = pass;
+    encoder.renderParked = NO;
     return encoder.render != nil;
 }
 
@@ -568,10 +619,7 @@ JNIEXPORT jboolean JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderBeginP
 JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderEndPass(JNIEnv *env, jclass cls, jlong encoderPtr) {
     @autoreleasepool {
         MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
-        if (encoder.render) {
-            [encoder.render endEncoding];
-            encoder.render = nil;
-        }
+        [encoder parkRender];
     }
 }
 
@@ -583,8 +631,7 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderClear(JNIE
         MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
         jfloat clears[4] = {r, g, b, a};
         if (beginPass(encoder, @"clear", &color, color ? 1 : 0, clears, depth, depth ? clearDepth : NAN, mip)) {
-            [encoder.render endEncoding];
-            encoder.render = nil;
+            [encoder parkRender];   // the clear happens as this encoder's load action; the next pass may continue in it
         }
     }
 }
@@ -651,8 +698,7 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderClearRegio
         [enc setVertexBytes:&params length:sizeof(params) atIndex:0];
         [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [enc endEncoding];
-        encoder.render = nil;
+        [encoder parkRender];
     }
 }
 
@@ -692,7 +738,7 @@ JNIEXPORT jboolean JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeFenceWait(JNI
         }
         if (cmd.status < MTLCommandBufferStatusCommitted) {
             MMCEncoder *encoder = fence.encoder;
-            if (encoder && encoder.commandBuffer == cmd && !encoder.render) {
+            if (encoder && encoder.commandBuffer == cmd && (!encoder.render || encoder.renderParked)) {
                 [encoder flush];
             } else {
                 return JNI_FALSE;   // still being recorded inside a render pass; can't commit it now
@@ -754,13 +800,12 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSurfaceConfigure(
     }
 }
 
-// Waits for the next drawable. JNI_FALSE if none came (timeout or zero-sized layer).
+// Start of a frame. The drawable itself is taken late, in nativeSurfaceBlit (Metal best practice): waiting for one
+// here would stall the frame's CPU work until the GPU/compositor frees a drawable. JNI_FALSE for a zero-sized layer.
 JNIEXPORT jboolean JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSurfaceAcquire(JNIEnv *env, jclass cls, jlong surfacePtr) {
-    @autoreleasepool {
-        MMCSurface *surface = FROM_JAVA(MMCSurface *, surfacePtr);
-        surface.drawable = [surface.layer nextDrawable];
-        return surface.drawable ? JNI_TRUE : JNI_FALSE;
-    }
+    MMCSurface *surface = FROM_JAVA(MMCSurface *, surfacePtr);
+    CGSize size = surface.layer.drawableSize;
+    return size.width > 0 && size.height > 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 // Draws `textureView` over the whole drawable, in the encoder's current command buffer (committed at submit).
@@ -769,10 +814,11 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSurfaceBlit(JNIEn
     @autoreleasepool {
         MMCSurface *surface = FROM_JAVA(MMCSurface *, surfacePtr);
         MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+        [encoder endEncoders];
+        surface.drawable = [surface.layer nextDrawable];   // late acquire; may wait for the GPU/compositor
         if (!surface.drawable) {
             return;
         }
-        [encoder endEncoders];
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = surface.drawable.texture;
         pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -784,22 +830,14 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSurfaceBlit(JNIEn
         [enc setFragmentSamplerState:surface.backend.presentSampler atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
+        [[encoder cmd] presentDrawable:surface.drawable];   // presented when the frame's command buffer completes
     }
 }
 
-// After submit: presents the drawable (its own small command buffer, queued after the frame's).
+// After submit: the present was already scheduled on the frame's command buffer; just let go of the drawable.
 JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSurfacePresent(JNIEnv *env, jclass cls, jlong surfacePtr) {
-    @autoreleasepool {
-        MMCSurface *surface = FROM_JAVA(MMCSurface *, surfacePtr);
-        if (!surface.drawable) {
-            return;
-        }
-        id<MTLCommandBuffer> cmd = [surface.backend.queue commandBuffer];
-        cmd.label = @"MetalMC present";
-        [cmd presentDrawable:surface.drawable];
-        [cmd commit];
-        surface.drawable = nil;
-    }
+    MMCSurface *surface = FROM_JAVA(MMCSurface *, surfacePtr);
+    surface.drawable = nil;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

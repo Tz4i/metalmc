@@ -574,9 +574,25 @@ Findings before starting:
   RGBA32F + three RGBA16F 2560x1440 images). Ideas: merge consecutive passes with identical attachments and no
   work in between; fold a clear-only pass into the next pass's load action.
 
+### 26.6 performance, step 1 (2026-12-05): pass merging + late drawable
+- Pass merging: an ended render pass keeps its MTLRenderCommandEncoder open ("parked"); the next pass continues in
+  it when it has the same attachments (texture + level) and loads them all. Clear-only and partial-clear passes
+  park too, so "clear, then draw" is one encoder. Blits, other targets, submit, fence flushes end it.
+- Late drawable: acquireNextTexture no longer calls nextDrawable (that blocked the frame's CPU work until the
+  GPU/compositor freed a drawable); nativeSurfaceBlit takes it at the end of the frame and presentDrawable is
+  scheduled on the frame's own command buffer.
+- FPS (Sodium, 2560x1440, F3 open, same spot):
+  | Improved Transparency | OpenGL | Metal before | Metal now |
+  |---|---|---|---|
+  | on  | 71 (p99.5 9)   | 85 (p99.5 30)  | 93 (p99.5 60) [pass merging only] |
+  | off | 173 (p99.5 44) | 276 (p99.5 74) | 355 (p98 244, p99.5 214) |
+- Leftover ideas: fold the four OIT clear-only passes into their first use (needs pending-clear tracking that is
+  safe when the texture is sampled first); OIT clouds passes use their own depth (can't merge).
+- Dev note: on macOS F11 is "Show Desktop" unless fn is held; fn+F11 or Video Settings toggles fullscreen.
+
 ## Next step
-- mc26.3: milestone 26.6, performance: pass merging / folded clears for Improved Transparency, the stutters
-  (p99.5), batching multi-draws natively; then release 0.2.0.
+- mc26.3: rest of 26.6: check the fallback paths (-Dmetalmc.enabled=false, backend failure -> OpenGL), README and
+  Modrinth text for 0.2.0, optional native multi-draw batching; then release 0.2.0.
 - Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
   Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
