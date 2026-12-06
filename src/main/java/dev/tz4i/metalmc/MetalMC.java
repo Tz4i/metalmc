@@ -29,6 +29,7 @@ public class MetalMC implements ClientModInitializer {
 				.map(mod -> mod.getMetadata().getVersion().getFriendlyString())
 				.orElse("not loaded");
 		LOGGER.info("MetalMC starting (Sodium {})", sodiumVersion);
+		dev.tz4i.metalmc.hud.Hologram.register();   // also useful with Metal off: it says so
 
 		if (!config.enabled) {
 			LOGGER.info("Metal is disabled by config/-Dmetalmc.enabled=false");

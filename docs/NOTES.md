@@ -590,9 +590,21 @@ Findings before starting:
   safe when the texture is sampled first); OIT clouds passes use their own depth (can't merge).
 - Dev note: on macOS F11 is "Show Desktop" unless fn is held; fn+F11 or Video Settings toggles fullscreen.
 
+### 26.6 release prep (2026-12-05): fallbacks verified, hologram ported
+- Fallbacks tested from the log (`./gradlew runClient -PjvmFlags="..."` passes JVM flags):
+  -Dmetalmc.enabled=false -> OpenGL; -Dmetalmc.testFailBackend=true (test hook, createDevice throws
+  BackendCreationException) -> "Failed to create backend Metal (MetalMC)" -> OpenGL, option stays Default;
+  normal -> Metal.
+- Vanilla safety net: if the game dies before the title screen, Minecraft sets Graphics API to OpenGL and saves it
+  (and turns fullscreen off). Killing the dev game early triggers it; set preferredGraphicsBackend back to
+  "default" in run/options.txt. Worth a line in the README.
+- H hologram on 26.3 (`hud/Hologram.java`): Fabric HudElementRegistry element + KeyMappingHelper key; shapes are one
+  custom GuiElementRenderState (GUI pipeline quads), text is per-glyph GUI text on a rotated Matrix3x2f pose.
+  Rings show backend/chip/Sodium, FPS/frame/GPU/fence/drawable waits, passes/pipelines/draws (MetalStats snapshot,
+  1 s windows). Tested OK.
+
 ## Next step
-- mc26.3: rest of 26.6: check the fallback paths (-Dmetalmc.enabled=false, backend failure -> OpenGL), README and
-  Modrinth text for 0.2.0, optional native multi-draw batching; then release 0.2.0.
+- mc26.3: README + Modrinth text for 0.2.0 (26.3, Sodium optional, numbers, H key, fallback notes), then release.
 - Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
   Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),

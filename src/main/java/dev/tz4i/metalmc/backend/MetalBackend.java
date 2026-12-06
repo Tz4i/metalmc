@@ -42,6 +42,10 @@ public final class MetalBackend implements GpuBackend {
 
 	@Override
 	public GpuDevice createDevice(final GpuDebugOptions debugOptions) throws BackendCreationException {
+		if (Boolean.getBoolean("metalmc.testFailBackend")) {   // test hook: the fallback to OpenGL must work
+			throw new BackendCreationException("Metal backend failure simulated (-Dmetalmc.testFailBackend=true)",
+					BackendCreationException.Reason.OTHER);
+		}
 		try {
 			String source = new String(MetalBackend.class.getResourceAsStream("/metalmc/shaders/backend.metal").readAllBytes(),
 					java.nio.charset.StandardCharsets.UTF_8);

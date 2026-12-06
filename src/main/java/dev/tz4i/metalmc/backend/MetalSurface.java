@@ -79,9 +79,7 @@ final class MetalSurface implements GpuSurfaceBackend {
 			MetalStats.presentNanos += System.nanoTime() - t;
 			acquired = false;
 		}
-		if (MetalStats.ENABLED) {
-			MetalStats.frame();
-		}
+		MetalStats.frame();
 	}
 
 	@Override

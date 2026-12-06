@@ -33,6 +33,10 @@ loom {
 			if (project.hasProperty('metalTrace')) {
 				vmArg '-Dmetalmc.trace=true'
 			}
+			// `-PjvmFlags="-Dmetalmc.enabled=false"`: extra JVM flags for testing (space separated).
+			if (project.hasProperty('jvmFlags')) {
+				project.property('jvmFlags').toString().split(' ').each { vmArg it }
+			}
 		}
 	}
 }

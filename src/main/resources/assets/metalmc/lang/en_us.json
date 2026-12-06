@@ -1,11 +1,4 @@
 {
-	"key.categories.metalmc": "MetalMC",
-	"key.metalmc.cycle_view": "Switch terrain: Metal / OpenGL",
-	"key.metalmc.toggle_stats": "Show/hide stats HUD",
-	"key.metalmc.hologram": "Debug hologram (hold)",
-	"key.metalmc.toggle_sync": "Switch Metal sync: completed / scheduled (debug)",
-	"key.metalmc.toggle_early": "Switch terrain encoding: worker thread / render thread (debug)",
-	"key.metalmc.toggle_fabulous": "Switch Fabulous layers: on-chip / separate images (debug)",
-	"key.metalmc.cycle_debug": "Cycle Metal performance diagnostics (debug)",
-	"key.metalmc.draw_census": "Record draw census to the log (debug)"
+	"key.category.metalmc.main": "MetalMC",
+	"key.metalmc.hologram": "Debug hologram (hold)"
 }
