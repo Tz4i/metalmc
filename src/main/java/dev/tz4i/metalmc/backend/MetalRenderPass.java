@@ -49,6 +49,7 @@ final class MetalRenderPass implements RenderPassBackend {
 
 	@Override
 	public void setPipeline(BackendRenderPipeline pipeline) {
+		MetalStats.pipelines++;
 		this.pipeline = (MetalPipeline) pipeline;
 		drawable = this.pipeline.handle() != 0 && MetalNative.nativePassSetPipeline(encoder, this.pipeline.handle());
 	}
@@ -58,6 +59,7 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (value == null || pipeline == null) {
 			return;
 		}
+		MetalStats.uniforms++;
 		List<BindGroupLayout.UniformDescription> uniforms = pipeline.uniforms();
 		UniformType type = index < uniforms.size() ? uniforms.get(index).type() : null;
 		if (value instanceof GpuBufferSlice slice) {
@@ -107,6 +109,7 @@ final class MetalRenderPass implements RenderPassBackend {
 
 	@Override
 	public void drawIndexed(int indexCount, int instanceCount, int firstIndex, int vertexOffset, int firstInstance) {
+		MetalStats.draws++;
 		if (drawable) {
 			MetalNative.nativePassDrawIndexed(encoder, indexCount, instanceCount, (long) firstIndex * indexBytes, vertexOffset, firstInstance);
 		}
@@ -122,6 +125,8 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (!drawable) {
 			return;
 		}
+		MetalStats.draws++;
+		MetalStats.multiDrawEntries += drawCount;
 		// GL-style: byte offsets into the index buffer.
 		for (int i = 0; i < drawCount; i++) {
 			MetalNative.nativePassDrawIndexed(encoder, indexCounts.get(indexCounts.position() + i), 1,
@@ -131,6 +136,8 @@ final class MetalRenderPass implements RenderPassBackend {
 
 	@Override
 	public void drawIndexedIndirect(GpuBufferSlice commands, int drawCount) {
+		MetalStats.draws++;
+		MetalStats.multiDrawEntries += drawCount;
 		if (drawable) {
 			MetalNative.nativePassDrawIndirect(encoder, true, ((MetalBuffer) commands.buffer()).handle(), commands.offset(), drawCount);
 		}
@@ -138,6 +145,7 @@ final class MetalRenderPass implements RenderPassBackend {
 
 	@Override
 	public void draw(int vertexCount, int instanceCount, int firstVertex, int firstInstance) {
+		MetalStats.draws++;
 		if (drawable) {
 			MetalNative.nativePassDraw(encoder, vertexCount, instanceCount, firstVertex, firstInstance);
 		}

@@ -26,7 +26,9 @@ final class MetalFence implements GpuFence {
 		if (completed || handle == 0) {
 			return true;
 		}
+		long t = System.nanoTime();
 		completed = MetalNative.nativeFenceWait(handle, timeoutNS);
+		MetalStats.fenceWaitNanos += System.nanoTime() - t;
 		return completed;
 	}
 }

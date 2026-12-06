@@ -42,7 +42,10 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 
 	@Override
 	public void submit() {
+		long t = System.nanoTime();
 		MetalNative.nativeEncoderSubmit(handle);
+		MetalStats.submitWaitNanos += System.nanoTime() - t;
+		MetalStats.submits++;
 		transientMemory.rotate();
 	}
 
@@ -85,6 +88,7 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 				area.width(), area.height())) {
 			throw new IllegalStateException("Metal refused render pass " + descriptor.label().get());
 		}
+		MetalStats.passes++;
 		return new MetalRenderPass(handle);
 	}
 

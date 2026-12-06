@@ -29,6 +29,10 @@ loom {
 		client {
 			// Java 24+ warns about JNI (System.load) unless native access is granted.
 			vmArg '--enable-native-access=ALL-UNNAMED'
+			// `-PmetalTrace`: log one frame's Metal passes/blits every 5 s (development).
+			if (project.hasProperty('metalTrace')) {
+				vmArg '-Dmetalmc.trace=true'
+			}
 		}
 	}
 }

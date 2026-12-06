@@ -557,8 +557,26 @@ Findings before starting:
   Transparency, glowing outlines, weather, particles, Nether, End, enchant glint, F2 screenshots, item icons.
 - FPS (no Sodium, windowed, not the FPS method): 60-70. Every draw is one JNI call, multi-draws are loops: for 26.6.
 
+### 26.5 done (2026-12-05): Sodium on Metal
+- No Sodium-specific code needed: Sodium 0.9.4 picks DrawBackend.OPENGL for any non-Vulkan device and draws through
+  renderpearl's RenderPass.multiDrawIndexed (our native loop). Terrain, water, leaves correct; F3 shows Sodium.
+- Dev tools: `[stats]` line every 5 s in the dev environment (or -Dmetalmc.stats=true): FPS, frame time, GPU time
+  (overlapping submits, so it reads high), render encoders, submit/fence/drawable waits, calls per frame.
+  `./gradlew runClient -PmetalTrace` also logs one frame's Metal passes and blits.
+
+### First FPS comparison (2026-12-05), Sodium, fullscreen 2560x1440, F3 open, same spot, M4
+| Improved Transparency | OpenGL | Metal |
+|---|---|---|
+| on  | 71 (p99.5 9)   | 85 (p99.5 30) |
+| off | 173 (p99.5 44) | 276 (p50 335, p99.5 74) |
+- With Improved Transparency the GPU is the limit (render thread waits 8 ms on the uniform ring-buffer fence and
+  3 ms on the drawable): 26 render encoders per frame, each loading/storing full-size targets (OIT uses one
+  RGBA32F + three RGBA16F 2560x1440 images). Ideas: merge consecutive passes with identical attachments and no
+  work in between; fold a clear-only pass into the next pass's load action.
+
 ## Next step
-- mc26.3: milestone 26.5, Sodium on Metal: its draw path (DrawBackend OPENGL -> RenderPass.multiDrawIndexed) on our backend.
+- mc26.3: milestone 26.6, performance: pass merging / folded clears for Improved Transparency, the stutters
+  (p99.5), batching multi-draws natively; then release 0.2.0.
 - Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
   Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
 - Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),

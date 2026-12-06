@@ -56,7 +56,9 @@ final class MetalSurface implements GpuSurfaceBackend {
 			acquired = false;
 			return;
 		}
+		long t = System.nanoTime();
 		acquired = MetalNative.nativeSurfaceAcquire(surface);
+		MetalStats.acquireNanos += System.nanoTime() - t;
 		if (!acquired) {
 			throw new SurfaceException("No drawable from the CAMetalLayer");
 		}
@@ -72,8 +74,13 @@ final class MetalSurface implements GpuSurfaceBackend {
 	@Override
 	public void present() {
 		if (acquired) {
+			long t = System.nanoTime();
 			MetalNative.nativeSurfacePresent(surface);
+			MetalStats.presentNanos += System.nanoTime() - t;
 			acquired = false;
+		}
+		if (MetalStats.ENABLED) {
+			MetalStats.frame();
 		}
 	}
 

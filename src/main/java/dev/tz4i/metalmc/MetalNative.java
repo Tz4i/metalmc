@@ -163,4 +163,10 @@ public final class MetalNative {
 	public static native void nativePassDraw(long encoder, int vertexCount, int instanceCount, int firstVertex, int firstInstance);
 
 	public static native void nativePassDrawIndirect(long encoder, boolean indexed, long buffer, long offset, int drawCount);
+
+	/** Development statistics, reset on read: encoders=false -> GPU nanoseconds of completed submits; true -> render encoders opened. */
+	public static native long nativeStatsTake(boolean encoders);
+
+	/** Development: returns the previous traced frame (or null) and arms tracing of the next one. */
+	public static native String nativeTraceTake();
 }

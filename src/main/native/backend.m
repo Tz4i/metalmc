@@ -10,6 +10,18 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <stdatomic.h>
+
+// Development: one frame's sequence of render passes and blits (armed by nativeTraceTake, finished at submit).
+static BOOL mmcTraceArmed;
+static NSMutableString *mmcTrace;
+static NSString *mmcTraceDone;
+static void mmcTraceAdd(NSString *event) {
+    if (mmcTraceArmed) {
+        [mmcTrace appendString:event];
+        [mmcTrace appendString:@"\n"];
+    }
+}
 #import <QuartzCore/CAMetalLayer.h>
 #include <jni.h>
 #include <math.h>
@@ -301,6 +313,7 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
 
 - (id<MTLBlitCommandEncoder>)blitEncoder {
     if (!_blit) {
+        mmcTraceAdd(@"  blit");
         [self endEncoders];
         _blit = [[self cmd] blitCommandEncoder];
     }
@@ -329,10 +342,40 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderCreate(JN
     }
 }
 
+// Development statistics: GPU time of completed submits (nanoseconds) and render encoders opened.
+static _Atomic long long mmcGpuNanos;
+static _Atomic int mmcRenderEncoders;
+
+JNIEXPORT jstring JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeTraceTake(JNIEnv *env, jclass cls) {
+    @autoreleasepool {
+        NSString *done = mmcTraceDone;
+        mmcTraceDone = nil;
+        mmcTrace = [NSMutableString string];
+        mmcTraceArmed = YES;
+        return done ? (*env)->NewStringUTF(env, done.UTF8String) : NULL;
+    }
+}
+
+JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeStatsTake(JNIEnv *env, jclass cls, jboolean encoders) {
+    if (encoders) {
+        return (jlong)atomic_exchange(&mmcRenderEncoders, 0);
+    }
+    return (jlong)atomic_exchange(&mmcGpuNanos, 0);
+}
+
 // End of a frame's work: commit, then wait until the GPU is at most FRAMES_IN_FLIGHT - 1 submits behind.
 JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderSubmit(JNIEnv *env, jclass cls, jlong encoderPtr) {
     @autoreleasepool {
         MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+        if (encoder.commandBuffer && encoder.commandBuffer.status < MTLCommandBufferStatusCommitted) {
+            [encoder.commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+                atomic_fetch_add(&mmcGpuNanos, (long long)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+            }];
+        }
+        if (mmcTraceArmed) {
+            mmcTraceArmed = NO;
+            mmcTraceDone = [mmcTrace copy];
+        }
         id<MTLCommandBuffer> cmd = [encoder flush];
         if (!cmd) {
             cmd = [encoder.backend.queue commandBuffer];   // keep one entry per submit, for the frame pacing below
@@ -428,6 +471,7 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderTextureToT
 static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors, int colorCount, const jfloat *clears, jlong depthView,
                       jdouble clearDepth, jint mip) {
     [encoder endEncoders];
+    atomic_fetch_add(&mmcRenderEncoders, 1);
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     for (int i = 0; i < 8; i++) {
         encoder->passColorFormats[i] = MTLPixelFormatInvalid;
@@ -470,6 +514,23 @@ static BOOL beginPass(MMCEncoder *encoder, NSString *label, const jlong *colors,
             pass.stencilAttachment.loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
             pass.stencilAttachment.clearStencil = 0;
         }
+    }
+    if (mmcTraceArmed) {
+        NSMutableString *e = [NSMutableString stringWithFormat:@"PASS %@:", label];
+        for (int i = 0; i < 8; i++) {
+            id<MTLTexture> t = pass.colorAttachments[i].texture;
+            if (t) {
+                [e appendFormat:@" c%d=%p(%lux%lu f%lu mip%lu %@)", i, (__bridge void *)t, (unsigned long)t.width, (unsigned long)t.height,
+                                (unsigned long)t.pixelFormat, (unsigned long)pass.colorAttachments[i].level,
+                                pass.colorAttachments[i].loadAction == MTLLoadActionClear ? @"clear" : @"load"];
+            }
+        }
+        id<MTLTexture> d = pass.depthAttachment.texture ?: pass.stencilAttachment.texture;
+        if (d) {
+            [e appendFormat:@" d=%p(%lux%lu f%lu %@)", (__bridge void *)d, (unsigned long)d.width, (unsigned long)d.height,
+                            (unsigned long)d.pixelFormat, pass.depthAttachment.loadAction == MTLLoadActionClear ? @"clear" : @"load"];
+        }
+        mmcTraceAdd(e);
     }
     encoder.render = [[encoder cmd] renderCommandEncoderWithDescriptor:pass];
     encoder.render.label = label;
