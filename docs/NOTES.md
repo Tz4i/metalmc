@@ -649,8 +649,35 @@ Findings before starting:
 - Benchmark on it: same as Homebrew's Mesa (5000 draws 4.5-4.7 ms/frame, fill 18.9 ms), images identical to
   Apple OpenGL. Context creation 127 ms (1.5 s on the very first run: cold shader cache).
 
+### Mesa patches: GL draws into Metal textures (2026-12-10)
+- Mesa main and open MRs had no MTLTexture import (checked on GitLab, read only). KosmicKrisp only did MTLHEAP.
+- MTLCopyAllDevices() and MTLCreateSystemDefaultDevice() return the same id<MTLDevice> object: textures can be
+  shared between MetalMC and KosmicKrisp.
+- Patches in `mesa/patches/` (tracked; `mesa/build.sh` applies them with git am), tests in `mesa/tests/`:
+  - 0001: upstream backport, see below.
+  - 0002 kk: VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT import (dedicated only): the texture becomes the
+    image's plane texture, is added to the residency set, is checked at bind (type, format, size, layers, mips,
+    samples, usage) and can be exported again. Zink's color images have INPUT_ATTACHMENT usage, so KK wants a
+    2D array: a plain 2D texture gets a 2D-array view of the same memory.
+  - 0003 zink + dri + egl: `eglCreateImage(dpy, EGL_NO_CONTEXT, EGL_METAL_TEXTURE_ANGLE, id<MTLTexture>,
+    {EGL_WIDTH, EGL_HEIGHT, EGL_LINUX_DRM_FOURCC_EXT})` -> new WINSYS_HANDLE_TYPE_METAL_TEXTURE -> Zink imports
+    it with VK_EXT_external_memory_metal. Then glEGLImageTargetTexStorageEXT + FBO.
+- Gotchas: EGL's attribute parser only takes width/height/fourcc with dma-buf import (Linux), so the Metal path
+  reads them itself; the image code must not sit inside `#ifdef HAVE_LIBDRM` (off on macOS).
+- Tests: `vk_import_test` (Vulkan only: clear both ways, wrong format refused) and `egl_import_test` (GL clear,
+  scissor clear, shader triangle -> Metal reads; Metal clear -> glReadPixels): all OK. CPU waits only.
+- Orientation: GL row 0 (bottom-left) is the texture's first row in memory. ARCHITECTURE.md says MetalMC's
+  targets already use that row order (flip only at present), so GL output likely lines up: check in game.
+- MetalMC's real targets (ShaderRead | PixelFormatView | RenderTarget, no ShaderWrite) were refused: KK 26.3.2
+  asks ShaderWrite for TRANSFER_DST. Backported upstream commit 8372b9c3 (MR 45226) as patch 0001: now OK.
+- Not done: depth. MetalMC uses Depth32Float / Depth32Float_Stencil8, which DRM fourcc can't express; idea: take
+  the format from the MTLTexture itself (Zink is built as Objective-C), and check glEGLImageTargetTexStorageEXT
+  accepts depth formats.
+- Mesa's AGENTS.md policy: AI-made commits carry `Generated-by: LLM`, no AI code comments or commit prose in
+  Mesa code, nothing posted to Mesa's GitLab by an AI (noted in mesa/README.md).
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- OpenGL mods on Metal: next is roadmap step 3 in PROGRESS.md (Zink patch to import our Metal textures through
-  KosmicKrisp's VK_EXT_external_memory_metal). Also: SPIRV-Tools static, load KosmicKrisp without the loader.
+- OpenGL mods on Metal: next is depth sharing (rest of roadmap step 3), then step 4 (GPU sync between MetalMC's
+  queue and Zink's instead of glFinish/waitUntilCompleted). Also: SPIRV-Tools static, load KosmicKrisp without the loader.
 - mc1.20.1: fixes only.

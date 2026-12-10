@@ -82,9 +82,10 @@ first plan but Zink refuses it (no `nullDescriptor`).
    Zink + KosmicKrisp draws correctly on the M4; few draws cost the same as Apple OpenGL, many draws ~1.8x more.
 2. ~~**Own Mesa build**~~ done 2026-12-10 (`spikes/mesa/build.sh`): zink + kosmickrisp + EGL, no LLVM, 34 MB.
    Still to do: link SPIRV-Tools statically, load KosmicKrisp directly (no Vulkan loader), load from the jar.
-3. **Shared images (the big unknown):** Zink exposes no `GL_EXT_memory_object` here, so GL can't import our
-   Metal textures. KosmicKrisp has `VK_EXT_external_memory_metal`; Zink needs a patch to import MTLTextures
-   through it (Mesa is MIT, patching is allowed). Fallback: copy the GL output into Metal each frame (slow).
+3. **Shared images: color done, depth open** (2026-12-10, `mesa/patches/`, tests in `mesa/tests/`): KosmicKrisp
+   imports MTLTextures, Zink/EGL wrap them as `EGL_METAL_TEXTURE_ANGLE` images; GL draws land in our Metal color
+   texture and Metal's writes are visible to GL, with MetalMC's real texture usage (CPU waits only so far).
+   Still to do: depth (Depth32Float/_Stencil8 can't be named by DRM fourcc), check orientation in game.
 4. **Sync on the GPU, not the CPU.** Zink only has fd-based semaphores (`GL_EXT_semaphore_fd`), not Metal shared
    events; also a patch, or a CPU wait to start with.
 5. GL context in MetalMC (EGL surfaceless works, no X11 needed), test with one simple GL mod.

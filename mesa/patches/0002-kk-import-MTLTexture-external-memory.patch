@@ -1,0 +1,328 @@
+From afcde27ceeb7c754881ddab94f755fc28c167288 Mon Sep 17 00:00:00 2001
+From: MetalMC <metalmc@localhost>
+Date: Thu, 10 Dec 2026 11:28:10 -0700
+Subject: [PATCH 2/3] kk: import MTLTexture external memory
+
+Generated-by: LLM
+---
+ src/kosmickrisp/bridge/mtl_texture.h      |  7 +++
+ src/kosmickrisp/bridge/mtl_texture.m      | 52 +++++++++++++++++++++++
+ src/kosmickrisp/vulkan/kk_bo.c            |  7 +++
+ src/kosmickrisp/vulkan/kk_bo.h            |  1 +
+ src/kosmickrisp/vulkan/kk_device.c        | 18 ++++++++
+ src/kosmickrisp/vulkan/kk_device.h        |  4 ++
+ src/kosmickrisp/vulkan/kk_device_memory.c | 48 ++++++++++++++++++++-
+ src/kosmickrisp/vulkan/kk_device_memory.h |  1 +
+ src/kosmickrisp/vulkan/kk_image.c         | 27 ++++++++++++
+ 9 files changed, 164 insertions(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/bridge/mtl_texture.h b/src/kosmickrisp/bridge/mtl_texture.h
+index ace552e..e4480c1 100644
+--- a/src/kosmickrisp/bridge/mtl_texture.h
++++ b/src/kosmickrisp/bridge/mtl_texture.h
+@@ -13,6 +13,7 @@
+ 
+ /* TODO_KOSMICKRISP Move this to bridge. */
+ struct kk_view_layout;
++struct kk_image_layout;
+ 
+ /* Utils */
+ uint64_t mtl_texture_get_gpu_resource_id(mtl_texture *texture);
+@@ -26,6 +27,12 @@ mtl_texture *
+ mtl_new_texture_view_with_no_swizzle(mtl_texture *texture,
+                                      const struct kk_view_layout *layout);
+ 
++const char *mtl_texture_check_layout(mtl_texture *texture,
++                                     const struct kk_image_layout *layout);
++uint32_t mtl_texture_get_type(mtl_texture *texture);
++mtl_texture *mtl_new_texture_view_with_type(mtl_texture *texture,
++                                            uint32_t type);
++
+ void mtl_texture_get_bytes(mtl_texture *texture, void *host_ptr,
+                            struct mtl_texture_memory_copy *data);
+ 
+diff --git a/src/kosmickrisp/bridge/mtl_texture.m b/src/kosmickrisp/bridge/mtl_texture.m
+index b4426dc..18e482a 100644
+--- a/src/kosmickrisp/bridge/mtl_texture.m
++++ b/src/kosmickrisp/bridge/mtl_texture.m
+@@ -134,3 +134,55 @@
+                   bytesPerImage:data->buffer_2d_image_size_B];
+    }
+ }
++
++const char *
++mtl_texture_check_layout(mtl_texture *texture,
++                         const struct kk_image_layout *layout)
++{
++   @autoreleasepool {
++      id<MTLTexture> tex = (id<MTLTexture>)texture;
++      MTLTextureType want = (MTLTextureType)layout->type;
++      bool array_of_one =
++         layout->layers == 1 &&
++         ((tex.textureType == MTLTextureType2D && want == MTLTextureType2DArray) ||
++          (tex.textureType == MTLTextureType2DMultisample &&
++           want == MTLTextureType2DMultisampleArray));
++      if (tex.textureType != want && !array_of_one)
++         return "texture type";
++      if ((uint32_t)tex.pixelFormat != layout->format.mtl)
++         return "pixel format";
++      if (tex.width != layout->width_px || tex.height != layout->height_px ||
++          tex.depth != layout->depth_px)
++         return "size";
++      if (tex.arrayLength != layout->layers)
++         return "array length";
++      if (tex.mipmapLevelCount != layout->levels)
++         return "mip level count";
++      if (tex.sampleCount != layout->sample_count_sa)
++         return "sample count";
++      if (((uint64_t)tex.usage & (uint64_t)layout->usage) != (uint64_t)layout->usage)
++         return "usage (the texture lacks usage bits the VkImage needs)";
++      return NULL;
++   }
++}
++
++mtl_texture *
++mtl_new_texture_view_with_type(mtl_texture *texture, uint32_t type)
++{
++   @autoreleasepool {
++      id<MTLTexture> tex = (id<MTLTexture>)texture;
++      return [tex newTextureViewWithPixelFormat:tex.pixelFormat
++                                    textureType:(MTLTextureType)type
++                                         levels:NSMakeRange(0, tex.mipmapLevelCount)
++                                         slices:NSMakeRange(0, tex.arrayLength)];
++   }
++}
++
++uint32_t
++mtl_texture_get_type(mtl_texture *texture)
++{
++   @autoreleasepool {
++      id<MTLTexture> tex = (id<MTLTexture>)texture;
++      return (uint32_t)tex.textureType;
++   }
++}
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index 5562b61..df5dc1a 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -83,6 +83,13 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+ {
+    /* We may only have a mapped buffer, for example if the memory was imported
+     * from a host pointer */
++   if (bo->texture) {
++      kk_device_remove_texture_from_residency_set(dev, bo->texture);
++      mtl_release(bo->texture);
++      FREE(bo);
++      return;
++   }
++
+    if (bo->mtl_handle)
+       kk_device_remove_heap_from_residency_set(dev, bo->mtl_handle);
+    else
+diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
+index d1590b9..7ab3406 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.h
++++ b/src/kosmickrisp/vulkan/kk_bo.h
+@@ -23,6 +23,7 @@ struct kk_bo {
+    uint64_t size_B;
+    uint64_t gpu; // GPU address
+    void *cpu;    // CPU address
++   mtl_texture *texture;
+ };
+ 
+ struct kk_ptr {
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 9950b19..ac72586 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -459,6 +459,24 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
++void
++kk_device_add_texture_to_residency_set(struct kk_device *dev,
++                                       mtl_texture *texture)
++{
++   simple_mtx_lock(&dev->residency_set.mutex);
++   mtl_residency_set_add_allocation(dev->residency_set.handle, texture);
++   simple_mtx_unlock(&dev->residency_set.mutex);
++}
++
++void
++kk_device_remove_texture_from_residency_set(struct kk_device *dev,
++                                            mtl_texture *texture)
++{
++   simple_mtx_lock(&dev->residency_set.mutex);
++   mtl_residency_set_remove_allocation(dev->residency_set.handle, texture);
++   simple_mtx_unlock(&dev->residency_set.mutex);
++}
++
+ void
+ kk_device_make_resources_resident(struct kk_device *dev)
+ {
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index e3795ba..3b625ba 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -120,6 +120,10 @@ void kk_device_finish_lib(struct kk_device *dev);
+ void kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap);
+ void kk_device_remove_heap_from_residency_set(struct kk_device *dev,
+                                               mtl_heap *heap);
++void kk_device_add_texture_to_residency_set(struct kk_device *dev,
++                                            mtl_texture *texture);
++void kk_device_remove_texture_from_residency_set(struct kk_device *dev,
++                                                 mtl_texture *texture);
+ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
+                                            mtl_buffer *buffer);
+ void kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+index e658bd7..8c027f0 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -30,6 +30,15 @@ const VkExternalMemoryProperties kk_mtlheap_mem_props = {
+    .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT,
+ };
+ 
++const VkExternalMemoryProperties kk_mtltexture_mem_props = {
++   .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT |
++                             VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
++                             VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
++   .exportFromImportedHandleTypes =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT,
++   .compatibleHandleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT,
++};
++
+ const VkExternalMemoryProperties kk_host_mem_props = {
+    .externalMemoryFeatures = VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT,
+    .exportFromImportedHandleTypes = 0,
+@@ -52,6 +61,7 @@ kk_GetMemoryMetalHandlePropertiesEXT(
+     * simplifies implementation */
+    switch (handleType) {
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT:
+       break;
+    default:
+       return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+@@ -111,6 +121,28 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+    bool import_metal = metal_info && metal_info->handleType;
+    bool import_host = host_info && host_info->handleType;
+ 
++   if (import_metal &&
++       metal_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT) {
++      const VkMemoryDedicatedAllocateInfo *dedicated = vk_find_struct_const(
++         pAllocateInfo->pNext, MEMORY_DEDICATED_ALLOCATE_INFO);
++      if (!dedicated || dedicated->image == VK_NULL_HANDLE ||
++          !metal_info->handle) {
++         result = vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                            "MTLTexture import needs a dedicated image allocation");
++         goto fail_alloc;
++      }
++      mem->bo = CALLOC_STRUCT(kk_bo);
++      if (!mem->bo) {
++         result = vk_errorf(&dev->vk.base, VK_ERROR_OUT_OF_HOST_MEMORY, "%m");
++         goto fail_alloc;
++      }
++      mem->bo->texture = mtl_retain(metal_info->handle);
++      mem->bo->size_B = mem->vk.size;
++      kk_device_add_texture_to_residency_set(dev, mem->bo->texture);
++      *pMem = kk_device_memory_to_handle(mem);
++      return VK_SUCCESS;
++   }
++
+    if (import_metal || import_host) {
+       mem->bo = CALLOC_STRUCT(kk_bo);
+       if (!mem->bo) {
+@@ -224,6 +256,11 @@ kk_MapMemory2KHR(VkDevice device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
+                        "Memory object already mapped.");
+    }
+ 
++   if (mem->bo->texture) {
++      return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
++                       "Imported MTLTexture memory can't be mapped.");
++   }
++
+    void *mapped_addr = fixed_addr;
+    result = kk_bo_map_placed(dev, mem->bo, &mapped_addr);
+    if (result != VK_SUCCESS)
+@@ -289,11 +326,20 @@ kk_GetMemoryMetalHandleEXT(
+    VkDevice device, const VkMemoryGetMetalHandleInfoEXT *pGetMetalHandleInfo,
+    void **pHandle)
+ {
++   VK_FROM_HANDLE(kk_device_memory, mem, pGetMetalHandleInfo->memory);
++
++   if (pGetMetalHandleInfo->handleType ==
++       VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT) {
++      if (!mem->bo->texture)
++         return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      *pHandle = mem->bo->texture;
++      return VK_SUCCESS;
++   }
++
+    /* We only support heaps since that's the backing for all our memory and
+     * simplifies implementation */
+    assert(pGetMetalHandleInfo->handleType ==
+           VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT);
+-   VK_FROM_HANDLE(kk_device_memory, mem, pGetMetalHandleInfo->memory);
+ 
+    /* In some cases, such as host pointer imports, we don't have a MTLHeap */
+    if (!mem->bo->mtl_handle)
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
+index fee1d21..b63dc12 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.h
++++ b/src/kosmickrisp/vulkan/kk_device_memory.h
+@@ -26,6 +26,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_device_memory, vk.base, VkDeviceMemory,
+                                VK_OBJECT_TYPE_DEVICE_MEMORY)
+ 
+ extern const VkExternalMemoryProperties kk_mtlheap_mem_props;
++extern const VkExternalMemoryProperties kk_mtltexture_mem_props;
+ extern const VkExternalMemoryProperties kk_host_mem_props;
+ 
+ void kk_device_memory_set_label(struct kk_device_memory *dev_mem,
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index de27a6d..f75b96d 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -399,6 +399,13 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT:
+          ext_mem_props = &kk_mtlheap_mem_props;
+          break;
++      case VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT:
++         if (pImageFormatInfo->tiling == VK_IMAGE_TILING_LINEAR) {
++            return vk_errorf(pdev, VK_ERROR_FORMAT_NOT_SUPPORTED,
++                             "MTLTexture import image can't be linear");
++         }
++         ext_mem_props = &kk_mtltexture_mem_props;
++         break;
+       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT:
+       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT: {
+          if (pImageFormatInfo->tiling != VK_IMAGE_TILING_LINEAR) {
+@@ -852,6 +859,26 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+                                &plane_align_B);
+    *offset_B = align64(*offset_B, plane_align_B);
+ 
++   if (mem->bo->texture) {
++      const char *mismatch =
++         mtl_texture_check_layout(mem->bo->texture, &plane->layout);
++      if (mismatch) {
++         return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                          "imported MTLTexture doesn't match the image: %s",
++                          mismatch);
++      }
++      plane->mem = mem;
++      plane->mem_offset_B = 0;
++      if (mtl_texture_get_type(mem->bo->texture) == (uint32_t)plane->layout.type)
++         plane->mtl_handle = mtl_retain(mem->bo->texture);
++      else
++         plane->mtl_handle = mtl_new_texture_view_with_type(
++            mem->bo->texture, plane->layout.type);
++      plane->mtl_handle_array = NULL;
++      plane->addr = mtl_texture_get_gpu_resource_id(mem->bo->texture);
++      return VK_SUCCESS;
++   }
++
+    assert(plane->layout.linear || mem->bo->mtl_handle);
+ 
+    /* Linear textures in Metal need to be allocated through a buffer... */
+-- 
+2.54.0 (Apple Git-157)
+
