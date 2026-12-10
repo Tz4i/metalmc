@@ -80,7 +80,8 @@ own translator is out of scope. ANGLE was considered but mainly does OpenGL ES, 
 first plan but Zink refuses it (no `nullDescriptor`).
 1. ~~**Feasibility test, outside the mod**~~ done 2026-12-10 (`spikes/zink/`, NOTES "Zink feasibility test"):
    Zink + KosmicKrisp draws correctly on the M4; few draws cost the same as Apple OpenGL, many draws ~1.8x more.
-2. **Own Mesa build:** only zink + kosmickrisp (no llvmpipe, so no LLVM), loaded from the jar like our dylib.
+2. ~~**Own Mesa build**~~ done 2026-12-10 (`spikes/mesa/build.sh`): zink + kosmickrisp + EGL, no LLVM, 34 MB.
+   Still to do: link SPIRV-Tools statically, load KosmicKrisp directly (no Vulkan loader), load from the jar.
 3. **Shared images (the big unknown):** Zink exposes no `GL_EXT_memory_object` here, so GL can't import our
    Metal textures. KosmicKrisp has `VK_EXT_external_memory_metal`; Zink needs a patch to import MTLTextures
    through it (Mesa is MIT, patching is allowed). Fallback: copy the GL output into Metal each frame (slow).

@@ -633,8 +633,24 @@ Findings before starting:
   5000 2.98/4.80, 20000 10.5/18.4, GPU-bound fill 18.7/18.8. Output images identical (max diff 1/255).
 - Verdict: feasible for mods with modest GL use; the real work is the shared-image + sync patch to Zink.
 
+### Own slim Mesa build (2026-12-10)
+- Mesa 26.3.2 (checksum checked against Homebrew's formula), script `spikes/mesa/build.sh` (+ `env.sh`).
+- Two stages, because KosmicKrisp needs LLVM at build time (mesa_clc for its internal kernels):
+  1. `build-tools`: -Dllvm=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dprecomp-compiler=enabled
+     -Dinstall-precomp-compiler=true, vulkan-drivers=kosmickrisp -> tools/bin: mesa_clc, vtn_bindgen2, kk_clc.
+  2. `build`: -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dplatforms=macos -Degl=enabled
+     -Dgallium-drivers=zink -Dvulkan-drivers=kosmickrisp, no glx/gles/gbm.
+- Gotchas: Zink's macOS build requires -Dmoltenvk-dir (headers only, nothing linked); -Dplatforms= (empty)
+  fails in Zink (PFN_vkCreateMetalSurfaceEXT unknown), use -Dplatforms=macos; with llvm in PATH meson picked
+  Homebrew clang as the ObjC compiler, so env.sh puts llvm last and sets CC/CXX/OBJC to Apple clang.
+- Result: libgallium 19.6 MB + libvulkan_kosmickrisp 14.5 MB + libEGL 1 MB = 34 MB, no LLVM. Only outside
+  dependency left: Homebrew libSPIRV-Tools.dylib (link statically later). No libGL without GLX: all GL functions
+  come from eglGetProcAddress (fine for LWJGL). The benchmark now loads them that way (`gl_loader.h`).
+- Benchmark on it: same as Homebrew's Mesa (5000 draws 4.5-4.7 ms/frame, fill 18.9 ms), images identical to
+  Apple OpenGL. Context creation 127 ms (1.5 s on the very first run: cold shader cache).
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- OpenGL mods on Metal: next is roadmap step 2-3 in PROGRESS.md (own Mesa build; Zink patch to import our Metal
-  textures through KosmicKrisp's VK_EXT_external_memory_metal).
+- OpenGL mods on Metal: next is roadmap step 3 in PROGRESS.md (Zink patch to import our Metal textures through
+  KosmicKrisp's VK_EXT_external_memory_metal). Also: SPIRV-Tools static, load KosmicKrisp without the loader.
 - mc1.20.1: fixes only.
