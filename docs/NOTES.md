@@ -603,10 +603,17 @@ Findings before starting:
   Rings show backend/chip/Sodium, FPS/frame/GPU/fence/drawable waits, passes/pipelines/draws (MetalStats snapshot,
   1 s windows). Tested OK.
 
+### 0.2.0 jar tested outside dev (2026-12-06): Lunar Client 26.3
+- Lunar's 26.3 profile ships Iris 1.11.7: Iris calls glGetInteger in RenderSystem.initRenderer
+  (Iris.duringRenderSystemInit) -> "No context is current" -> JVM abort with Metal. Fix: MetalMC stays off when
+  iris/oculus is loaded (like 1.20.1); hologram shows the reason (MetalMC.offReason()).
+- With Iris turned off in Lunar's mod list, Metal runs well in Lunar (its own Sodium 0.9.2, Ixeris, Lunar mixins).
+- Lunar logs: ~/.lunarclient/profiles/26/logs/ (latest.log; stderr incl. JVM fatal errors only in session-*.jsonl);
+  launcher: ~/.lunarclient/logs/launcher/main.log.
+- Removed the unused 1.20.1 shaders (fabulous/terrain/world.metal) from resources. README rewritten for 26.3,
+  docs/modrinth.md has the 0.2.0 version + a description covering both versions.
+
 ## Next step
-- mc26.3: README + Modrinth text for 0.2.0 (26.3, Sodium optional, numbers, H key, fallback notes), then release.
-- Release: test build/libs/metalmc-0.1.0.jar in a normal launcher (official / Prism) with Fabric API +
-  Sodium 0.5.13 from Modrinth; with Iris too. Then merge milestone-8 -> main, tag v0.1.0, publish.
-- Still OpenGL sometimes (census N to confirm): debug renderers (F3 chunk borders, etc.),
-  glowing-entity outlines (separate target, stays OpenGL by design).
-- Measure FPS vs plain Sodium (fullscreen, F3 closed, HUD K, same spot as the milestone 7 numbers).
+- mc26.3: finish the 0.2.0 checklist in PROGRESS.md (Lunar with Iris on, review README/Modrinth text, version
+  0.2.0, tag, upload). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
+- mc1.20.1: fixes only.

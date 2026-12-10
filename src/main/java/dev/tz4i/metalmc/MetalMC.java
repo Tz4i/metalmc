@@ -20,6 +20,10 @@ public class MetalMC implements ClientModInitializer {
 	private static MetalMcConfig config;
 	private static long device;
 	private static String deviceInfo = "";
+	private static String offReason = "SET GRAPHICS API TO DEFAULT TO USE METAL";
+
+	/** Mods that call OpenGL directly while the renderer starts; with them, Metal crashes the game (no GL context). */
+	private static final String[] OPENGL_ONLY_MODS = { "iris", "oculus" };
 
 	@Override
 	public void onInitializeClient() {
@@ -33,13 +37,22 @@ public class MetalMC implements ClientModInitializer {
 
 		if (!config.enabled) {
 			LOGGER.info("Metal is disabled by config/-Dmetalmc.enabled=false");
+			offReason = "DISABLED IN CONFIG/METALMC.PROPERTIES";
 			return;
+		}
+		for (String mod : OPENGL_ONLY_MODS) {
+			if (FabricLoader.getInstance().isModLoaded(mod)) {
+				LOGGER.warn("{} is installed and needs OpenGL; MetalMC stays off (remove {} to use Metal)", mod, mod);
+				offReason = mod.toUpperCase() + " IS INSTALLED (NEEDS OPENGL)";
+				return;
+			}
 		}
 
 		String os = System.getProperty("os.name", "");
 		String arch = System.getProperty("os.arch", "");
 		if (!os.toLowerCase().contains("mac") || !arch.equals("aarch64")) {
 			LOGGER.info("Metal needs macOS on Apple Silicon (this is {} / {}); MetalMC stays off", os, arch);
+			offReason = "NEEDS AN APPLE SILICON MAC";
 			return;
 		}
 
@@ -63,6 +76,11 @@ public class MetalMC implements ClientModInitializer {
 	/** True when Metal is enabled and a device was created. */
 	public static boolean isMetalActive() {
 		return device != 0;
+	}
+
+	/** Why Metal is not in use, for the hologram (only meaningful when the backend is not Metal). */
+	public static String offReason() {
+		return isMetalActive() ? "SET GRAPHICS API TO DEFAULT TO USE METAL" : offReason;
 	}
 
 	public static long device() {

@@ -38,7 +38,11 @@ src/main/resources/ fabric.mod.json, mixins json, .metal shaders
 build/native/       built libmetalmc.dylib (Gradle bundles it into the jar at natives/)
 references/         other projects to learn from (NOT part of the mod, ignored by git)
                     sodium-26.3 = Sodium source at tag mc26.3-0.9.4-beta.3 (read only)
-docs/NOTES.md       progress log: update at the end of every session
+docs/NOTES.md       progress log (dated): update at the end of every session
+docs/ARCHITECTURE.md  how the Metal backend works (slots, orientation, frame flow, fallbacks, debug flags)
+docs/modrinth.md    Modrinth listing text
+PROGRESS.md         current status: milestones, test matrix, known limitations, release checklist
+CHANGELOG.md        released versions
 ```
 
 ## Rules for references/ (important)
@@ -66,7 +70,8 @@ docs/NOTES.md       progress log: update at the end of every session
 - Always keep a way to turn Metal off (config option or `-Dmetalmc.enabled=false`) so the game still runs on OpenGL.
   On 26.3 the backend is chosen at startup: if the Metal backend fails to start, the game must fall back to
   OpenGL/Vulkan by itself (BackendCreationException), never crash.
-- At the end of each session, update `docs/NOTES.md`: what works, what's broken, next step.
+- At the end of each session, update `docs/NOTES.md`: what works, what's broken, next step. Keep `PROGRESS.md`
+  (status, test matrix) and `CHANGELOG.md` in step when those change.
 
 ## Milestones (mc26.3)
 26.0 Project on 26.3: builds with Java 25, loads with Sodium 0.9, the .dylib loads and the Metal device is logged.

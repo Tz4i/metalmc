@@ -260,7 +260,7 @@ public final class Hologram {
 					s.renderEncoders(), SEPARATOR, s.passes(), SEPARATOR, s.pipelines(), SEPARATOR, s.draws(), SEPARATOR, s.multiDrawEntries(),
 					SEPARATOR, improved ? "ON" : "OFF");
 		} else {
-			ringText[1] = String.format("FPS %d%sMETAL IS OFF%sSET GRAPHICS API TO DEFAULT TO USE METAL", mc.getFps(), SEPARATOR, SEPARATOR);
+			ringText[1] = String.format("FPS %d%sMETAL IS OFF%s%s", mc.getFps(), SEPARATOR, SEPARATOR, MetalMC.offReason());
 			ringText[2] = "IMPROVED TRANSPARENCY " + (improved ? "ON" : "OFF");
 		}
 	}
