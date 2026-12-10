@@ -617,8 +617,24 @@ Findings before starting:
 - Lunar with Iris on: game starts, hologram says Metal is off because of Iris (user report).
 - version=0.2.0, tag v0.2.0, GitHub release with metalmc-0.2.0.jar. Modrinth upload still to do.
 
+### Zink feasibility test (2026-12-10)
+- Setup: Homebrew `mesa` 26.3.1 (+ `vulkan-loader`, `vulkan-tools`), test programs in `spikes/zink/` (ignored by
+  git): `probe.c` (context + GL version), `glext.c` (extensions), `bench.c` + `run.sh` (Apple CGL vs Zink).
+- EGL with `EGL_PLATFORM_SURFACELESS_MESA` gives desktop GL contexts with no X11/XQuartz. Pick Zink with
+  `GALLIUM_DRIVER=zink` (`MESA_LOADER_DRIVER_OVERRIDE=zink` silently gives llvmpipe) and the Vulkan driver with
+  `VK_DRIVER_FILES`; the program needs the vulkan-loader lib dir in its rpath ("failed to load libvulkan.1.dylib").
+- Zink on MoltenVK 1.4.2: refused, "Zink requires the nullDescriptor feature of KHR/EXT robustness2".
+- Zink on KosmicKrisp (Mesa's Vulkan-on-Metal, Vulkan 1.4, macOS 26+): works on the GPU, but reports GL 2.1:
+  no VK_EXT_transform_feedback, geometryShader=false, shaderFloat64=false. MESA_GL_VERSION_OVERRIDE=3.3..4.6 works.
+- Interop: KosmicKrisp has VK_EXT_external_memory_metal + timeline semaphores, but Zink's GL has no
+  GL_EXT_memory_object, only GL_EXT_semaphore(_fd). No ready path into our Metal frame: needs a Zink patch.
+- Homebrew's libgallium links libLLVM (llvmpipe/rusticl): a shipped build must be our own (zink + kosmickrisp).
+- Benchmark (offscreen 2560x1440, GL 3.3 core, ms/frame Apple vs Zink): 200 draws 0.53/0.64, 1000 1.05/0.92,
+  5000 2.98/4.80, 20000 10.5/18.4, GPU-bound fill 18.7/18.8. Output images identical (max diff 1/255).
+- Verdict: feasible for mods with modest GL use; the real work is the shared-image + sync patch to Zink.
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- After 0.2.0: OpenGL mods on Metal through Zink + MoltenVK (roadmap in PROGRESS.md), starting with a feasibility
-  test outside the mod.
+- OpenGL mods on Metal: next is roadmap step 2-3 in PROGRESS.md (own Mesa build; Zink patch to import our Metal
+  textures through KosmicKrisp's VK_EXT_external_memory_metal).
 - mc1.20.1: fixes only.

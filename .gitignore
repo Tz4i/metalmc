@@ -49,3 +49,7 @@ references/
 # editor swap files
 *.swp
 *.swo
+
+# experiments outside the mod (not shipped)
+
+spikes/

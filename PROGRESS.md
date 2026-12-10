@@ -75,24 +75,32 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last rele
 
 ## Roadmap: OpenGL mods on Metal (after 0.2.0, decided 2026-12-10)
 Goal: mods that call OpenGL directly (and maybe Iris) work while Metal is active, by bundling an existing
-GL-to-Metal translator: **Mesa Zink (GL -> Vulkan) + MoltenVK (Vulkan -> Metal)**. Writing our own translator is
-out of scope. ANGLE was considered but mainly does OpenGL ES, not desktop GL.
-1. **Feasibility test, outside the mod:** build Zink + MoltenVK on the test Mac and run a small GL program
-   through it. Compare FPS with macOS's native OpenGL. Stop here if it fails or is far too slow.
-2. **GL context in MetalMC:** load the translator, give mods a current GL context, and have it draw into our Metal
-   frame (shared color/depth images via IOSurface or MoltenVK's Metal-object extension).
-3. **Sync on the GPU, not the CPU** (Metal shared events / Vulkan semaphores). CPU waits like `glFinish` at each
-   switch between Metal and GL work would cost about 1-3 ms each (estimate).
-4. Test with one simple GL mod (HUD, minimap or highlights).
-5. Then try Iris.
-Expectations (estimates, not measured):
-- Input latency: none added if mod GL work lands in the same frame, synced on the GPU.
-- Small mods: well under 1 ms overhead per frame.
-- Iris would draw nearly everything through Zink+MoltenVK: probably about macOS OpenGL speed or slower, not the
-  2x of the Metal backend.
-- Metal has no geometry shaders, so some shader packs may never work.
-- License check before shipping: Mesa is MIT, MoltenVK Apache-2.0 (add both to `NOTICE`). The bundled natives
-  would add tens of MB to the jar.
+GL-to-Metal translator: **Mesa Zink (GL -> Vulkan) + KosmicKrisp (Mesa's Vulkan -> Metal driver)**. Writing our
+own translator is out of scope. ANGLE was considered but mainly does OpenGL ES, not desktop GL. MoltenVK was the
+first plan but Zink refuses it (no `nullDescriptor`).
+1. ~~**Feasibility test, outside the mod**~~ done 2026-12-10 (`spikes/zink/`, NOTES "Zink feasibility test"):
+   Zink + KosmicKrisp draws correctly on the M4; few draws cost the same as Apple OpenGL, many draws ~1.8x more.
+2. **Own Mesa build:** only zink + kosmickrisp (no llvmpipe, so no LLVM), loaded from the jar like our dylib.
+3. **Shared images (the big unknown):** Zink exposes no `GL_EXT_memory_object` here, so GL can't import our
+   Metal textures. KosmicKrisp has `VK_EXT_external_memory_metal`; Zink needs a patch to import MTLTextures
+   through it (Mesa is MIT, patching is allowed). Fallback: copy the GL output into Metal each frame (slow).
+4. **Sync on the GPU, not the CPU.** Zink only has fd-based semaphores (`GL_EXT_semaphore_fd`), not Metal shared
+   events; also a patch, or a CPU wait to start with.
+5. GL context in MetalMC (EGL surfaceless works, no X11 needed), test with one simple GL mod.
+6. Then try Iris.
+Limits found:
+- **GL 2.1 without tricks.** KosmicKrisp has no transform feedback (GL 3.0), no geometry shaders (GL 3.2, Metal
+  has none) and no 64-bit floats (GL 4.0). With `MESA_GL_VERSION_OVERRIDE` it gives 3.3-4.6 contexts that draw
+  fine as long as a mod doesn't use those features (they would fail).
+- **macOS 26+ only** (KosmicKrisp needs Metal 4); the rest of MetalMC supports macOS 14+.
+- Iris shader packs that use geometry shaders or transform feedback won't work.
+Measured (M4, offscreen 2560x1440, ms per frame, Apple OpenGL vs Zink+KosmicKrisp):
+200 draws 0.53 vs 0.64 · 1000 draws 1.05 vs 0.92 · 5000 draws 2.98 vs 4.80 · 20000 draws 10.5 vs 18.4 ·
+GPU-bound fill 18.7 vs 18.8. Context creation 70 vs 133 ms.
+- Small mods (hundreds of draws): about the same cost as Apple's OpenGL.
+- Iris-sized work (tens of thousands of draws): about 1.8x slower than Apple's OpenGL in CPU cost.
+- License check before shipping: Mesa is MIT (add to `NOTICE`). A slim build should be well under the 100+ MB of
+  Homebrew's LLVM-linked one; measure it.
 
 ## Minecraft 1.20.1 (branch `mc1.20.1` = `main`)
 Released as 0.1.0 (`v0.1.0`). Fixes only. Hybrid design: Metal draws the world, composited into the OpenGL frame.
