@@ -616,4 +616,6 @@ Findings before starting:
 ## Next step
 - mc26.3: finish the 0.2.0 checklist in PROGRESS.md (Lunar with Iris on, review README/Modrinth text, version
   0.2.0, tag, upload). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
+- After 0.2.0: OpenGL mods on Metal through Zink + MoltenVK (roadmap in PROGRESS.md), starting with a feasibility
+  test outside the mod.
 - mc1.20.1: fixes only.
