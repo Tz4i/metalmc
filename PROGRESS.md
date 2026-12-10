@@ -3,7 +3,7 @@
 This page shows where the project stands now. The dated log of what was tried and found is `docs/NOTES.md`;
 how the backend works is `docs/ARCHITECTURE.md`; released versions are in `CHANGELOG.md`.
 
-Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0-alpha.1` · last release: `v0.1.0` (1.20.1)
+Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last release: `v0.2.0` (26.3, GitHub; Modrinth upload pending)
 
 ## Milestones
 | | Milestone | Status | Details |
@@ -14,7 +14,7 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0-alpha.1` · l
 | 26.3 | Pipelines (SPIR-V to MSL), vertex layouts, blend/depth/cull, uniforms, draws: title screen and menus | done | NOTES "26.3 done" |
 | 26.4 | Vanilla world without Sodium | done | NOTES "26.4 done" |
 | 26.5 | Sodium on Metal | done | NOTES "26.5 done" |
-| 26.6 | Performance, then release 0.2.0 | in progress | NOTES "26.6 performance, step 1", "26.6 release prep" |
+| 26.6 | Performance, then release 0.2.0 | done (GitHub release 2026-12-10) | NOTES "26.6 performance, step 1", "26.6 release prep" |
 
 ## What renders (checked in game)
 - Title screen, menus, Sodium's settings, world list, creative inventory item icons
@@ -33,7 +33,7 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0-alpha.1` · l
 | Metal off: `-Dmetalmc.enabled=false` -> OpenGL | verified (log) |
 | Backend failure: `-Dmetalmc.testFailBackend=true` -> OpenGL | verified (log) |
 | Lunar Client 26.3, Iris turned off (Lunar's Sodium 0.9.2, Ixeris, Lunar's own code) | verified, user report: runs very well |
-| Lunar Client 26.3, Iris on: MetalMC should stay off and the game start | **built, not run yet** |
+| Lunar Client 26.3, Iris on: MetalMC stays off, the game starts | verified, user report: hologram shows Metal off |
 | Modrinth app | not tested (install blocked by a DNS problem on the test Mac) |
 | Prism / official launcher | not tested |
 
@@ -56,11 +56,12 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0-alpha.1` · l
 - Each multi-draw entry is one JNI call (a native loop would be faster).
 
 ## 0.2.0 release checklist
-- [ ] Lunar with Iris on: game starts, hologram shows `METAL IS OFF · IRIS IS INSTALLED (NEEDS OPENGL)`
+- [x] Lunar with Iris on: game starts, hologram shows `METAL IS OFF · IRIS IS INSTALLED (NEEDS OPENGL)`
 - [ ] Optional: one run in a plain launcher (Modrinth app or Prism) with Sodium 0.9.4 from Modrinth
-- [ ] Review `README.md` and `docs/modrinth.md`
-- [ ] `version=0.2.0` in `gradle.properties`, build, commit, tag `v0.2.0`, push
-- [ ] Upload `metalmc-0.2.0.jar` to Modrinth (game version 26.3, Alpha) and a GitHub release
+- [x] Review `README.md` and `docs/modrinth.md`
+- [x] `version=0.2.0` in `gradle.properties`, build, commit, tag `v0.2.0`, push
+- [ ] Upload `metalmc-0.2.0.jar` to Modrinth (game version 26.3, Alpha)
+- [x] GitHub release `v0.2.0`
 
 ## Cleanup (not urgent)
 - `build-native.sh` still compiles the 1.20.1 native files `frame.m` and `world.m` (and links the OpenGL and

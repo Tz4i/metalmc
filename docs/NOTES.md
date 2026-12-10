@@ -613,9 +613,12 @@ Findings before starting:
 - Removed the unused 1.20.1 shaders (fabulous/terrain/world.metal) from resources. README rewritten for 26.3,
   docs/modrinth.md has the 0.2.0 version + a description covering both versions.
 
+### 0.2.0 released on GitHub (2026-12-10)
+- Lunar with Iris on: game starts, hologram says Metal is off because of Iris (user report).
+- version=0.2.0, tag v0.2.0, GitHub release with metalmc-0.2.0.jar. Modrinth upload still to do.
+
 ## Next step
-- mc26.3: finish the 0.2.0 checklist in PROGRESS.md (Lunar with Iris on, review README/Modrinth text, version
-  0.2.0, tag, upload). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
+- mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
 - After 0.2.0: OpenGL mods on Metal through Zink + MoltenVK (roadmap in PROGRESS.md), starting with a feasibility
   test outside the mod.
 - mc1.20.1: fixes only.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 for Minecraft 26.3 (unreleased)
+## 0.2.0 for Minecraft 26.3 (2026-12-10)
 First version for Minecraft 26.3, rewritten as a full Metal graphics backend for the game's new renderer:
 the world, GUI and menus all render with Metal, with no OpenGL hand-off.
 - Works with Sodium 0.9 (tested with 0.9.4 and 0.9.2) or without it
