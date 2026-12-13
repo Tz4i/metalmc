@@ -681,8 +681,16 @@ Findings before starting:
 - Mesa's AGENTS.md policy: AI-made commits carry `Generated-by: LLM`, no AI code comments or commit prose in
   Mesa code, nothing posted to Mesa's GitLab by an AI (noted in mesa/README.md).
 
+### Roadmap change (2026-12-13)
+- Pulled `docs/plans/` (version support, 26.2 port, shader packs) from `main` into mc26.3.
+- Following `docs/plans/shader-packs.md`: Iris left the Zink roadmap (its 26.x GL path calls renderpearl's own
+  OpenGL backend, so Zink can't host it; Iris 1.12.3+ has a backend interface with a SPIR-V path instead).
+  Zink is paused after step 3; shader packs are the next roadmap.
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- OpenGL mods on Metal: next is roadmap step 4 (GPU sync between MetalMC's queue and Zink's instead of
-  glFinish/waitUntilCompleted). Also: SPIRV-Tools static, load KosmicKrisp without the loader.
+- Shader packs on Metal: phase 0 groundwork (PROGRESS.md, `docs/plans/shader-packs.md`), starting with one slot
+  counter per resource kind in `MslTranslator`.
+- OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
+  step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

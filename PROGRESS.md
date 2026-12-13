@@ -71,16 +71,34 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last rele
 - Native multi-draw batching (one JNI call per multi-draw)
 - Fold the Improved Transparency clear-only passes into the pass that first uses each target
 - Indexed TRIANGLE_FAN, timestamp queries
-- A Metal path for Iris (large; probably never; see GL translation below)
 
-## Roadmap: OpenGL mods on Metal (after 0.2.0, decided 2026-12-10)
-Goal: mods that call OpenGL directly (and maybe Iris) work while Metal is active, by bundling an existing
+## Roadmap: shader packs on Metal (next, decided 2026-12-13)
+Full plan: `docs/plans/shader-packs.md`. Iris 1.12.3+ has its own backend interface (`RenderBackend`) with a
+Vulkan path that already hands over SPIR-V, so packs can reach Metal through SPIRV-Cross like the rest of MetalMC,
+with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
+0. **Groundwork in MetalMC (small):** own Metal slot counter per resource kind in `MslTranslator` (packs use 20+
+   textures; samplers are capped at 16 per stage, so share them), multi-target passes (2-8 color targets with
+   their own blend), float render-target formats, depth sampled as a texture and with comparison samplers.
+   Better message when Iris is installed.
+1. **Test ReShader (days):** Pumice, then BSL and Complementary Reimagined. Fix MetalMC gaps, compare FPS with
+   Vulkan.
+2. **Iris on Metal (weeks to months):** ask the Iris team for an extension point first; prototype with a mixin
+   only; then a Metal `RenderBackend` (graphics shaders and passes, mipmaps and depth mips, images and storage
+   buffers, compute).
+Limits: no geometry shaders on Metal, tessellation treated as unsupported. Iris and ReShader are LGPL-3.0:
+depend on them, never copy their code.
+
+## Roadmap: OpenGL mods on Metal (paused after step 3, 2026-12-13)
+Paused: Iris dropped out of this roadmap (it now has its own path, see shader packs above), so Zink only helps
+small mods that call OpenGL directly, and on 26.x those already break on Vulkan, which 26.4 makes the default.
+Pick it back up when there is a specific GL-calling mod to make work (step 4 can start with a CPU wait).
+Goal: mods that call OpenGL directly work while Metal is active, by bundling an existing
 GL-to-Metal translator: **Mesa Zink (GL -> Vulkan) + KosmicKrisp (Mesa's Vulkan -> Metal driver)**. Writing our
 own translator is out of scope. ANGLE was considered but mainly does OpenGL ES, not desktop GL. MoltenVK was the
 first plan but Zink refuses it (no `nullDescriptor`).
 1. ~~**Feasibility test, outside the mod**~~ done 2026-12-10 (`spikes/zink/`, NOTES "Zink feasibility test"):
    Zink + KosmicKrisp draws correctly on the M4; few draws cost the same as Apple OpenGL, many draws ~1.8x more.
-2. ~~**Own Mesa build**~~ done 2026-12-10 (`spikes/mesa/build.sh`): zink + kosmickrisp + EGL, no LLVM, 34 MB.
+2. ~~**Own Mesa build**~~ done 2026-12-10 (`mesa/build.sh`): zink + kosmickrisp + EGL, no LLVM, 34 MB.
    Still to do: link SPIRV-Tools statically, load KosmicKrisp directly (no Vulkan loader), load from the jar.
 3. ~~**Shared images**~~ done 2026-12-10 (`mesa/patches/`, tests in `mesa/tests/`): KosmicKrisp imports
    MTLTextures, Zink/EGL wrap them as `EGL_METAL_TEXTURE_ANGLE` images (format by DRM fourcc or by
@@ -89,18 +107,19 @@ first plan but Zink refuses it (no `nullDescriptor`).
 4. **Sync on the GPU, not the CPU.** Zink only has fd-based semaphores (`GL_EXT_semaphore_fd`), not Metal shared
    events; also a patch, or a CPU wait to start with.
 5. GL context in MetalMC (EGL surfaceless works, no X11 needed), test with one simple GL mod.
-6. Then try Iris.
+6. ~~Then try Iris~~ dropped 2026-12-13: on 26.x Iris's GL path calls renderpearl's own OpenGL backend classes,
+   so it can't run inside MetalMC's backend even with a Zink context. Shader packs go through Iris's backend
+   interface instead (roadmap above).
 Limits found:
 - **GL 2.1 without tricks.** KosmicKrisp has no transform feedback (GL 3.0), no geometry shaders (GL 3.2, Metal
   has none) and no 64-bit floats (GL 4.0). With `MESA_GL_VERSION_OVERRIDE` it gives 3.3-4.6 contexts that draw
   fine as long as a mod doesn't use those features (they would fail).
 - **macOS 26+ only** (KosmicKrisp needs Metal 4); the rest of MetalMC supports macOS 14+.
-- Iris shader packs that use geometry shaders or transform feedback won't work.
 Measured (M4, offscreen 2560x1440, ms per frame, Apple OpenGL vs Zink+KosmicKrisp):
 200 draws 0.53 vs 0.64 · 1000 draws 1.05 vs 0.92 · 5000 draws 2.98 vs 4.80 · 20000 draws 10.5 vs 18.4 ·
 GPU-bound fill 18.7 vs 18.8. Context creation 70 vs 133 ms.
 - Small mods (hundreds of draws): about the same cost as Apple's OpenGL.
-- Iris-sized work (tens of thousands of draws): about 1.8x slower than Apple's OpenGL in CPU cost.
+- Tens of thousands of draws: about 1.8x slower than Apple's OpenGL in CPU cost (small mods don't reach that).
 - License check before shipping: Mesa is MIT (add to `NOTICE`). A slim build should be well under the 100+ MB of
   Homebrew's LLVM-linked one; measure it.
 
