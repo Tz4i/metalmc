@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 24;
+	public static final int ABI_VERSION = 25;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -143,7 +143,7 @@ public final class MetalNative {
 
 	public static native void nativePassSetBuffer(long encoder, int index, long buffer, long offset);
 
-	public static native void nativePassSetTexture(long encoder, int index, long textureView, long sampler);
+	public static native void nativePassSetTexture(long encoder, int textureIndex, int samplerIndex, long textureView, long sampler);
 
 	/** Binds buffer bytes [offset, offset+length) as a texture buffer of formatName at texture slot index. false = not possible. */
 	public static native boolean nativePassSetTexelBuffer(long encoder, int index, long buffer, long offset, long length, String formatName,

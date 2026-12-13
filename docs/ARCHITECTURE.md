@@ -37,15 +37,22 @@ when they don't.
 
 ## Shaders and resource slots
 The frontend compiles GLSL to SPIR-V and renumbers every descriptor to set 0, binding = the uniform's index in
-the pipeline. `MslTranslator` maps them to fixed Metal slots:
+the pipeline. `MslTranslator.Slots` gives each resource kind its own counter, once per pipeline, in uniform order;
+`MetalRenderPass.setUniform` looks the slot up in the bound pipeline's table (the frontend re-sends every uniform
+after `setPipeline`, so the table always matches):
 
 | Resource | Metal slot |
 |---|---|
-| uniform buffer i | `[[buffer(i)]]` |
-| sampled texture i | `[[texture(i)]]` + `[[sampler(i)]]` |
-| texel buffer i (clouds) | `[[texture(i)]]` (a texture view over the buffer, made per bind) |
+| uniform buffer | `[[buffer(n)]]`, n = 0, 1, ... skipping 14, at most 15 |
+| sampled texture | `[[texture(n)]]` + `[[sampler(m)]]` (m < 16: Metal's per-stage limit, counted over the whole pipeline because both stages share the table) |
+| texel buffer (clouds) | `[[texture(n)]]` (a texture view over the buffer, made per bind) |
 | push constants | `[[buffer(14)]]` |
 | vertex buffer slot s | `[[buffer(16 + s)]]` |
+
+A pipeline that needs more buffer or sampler slots fails to build with a clear log line (draws skipped). Sampler
+slots are fixed when the shader is compiled but sampler objects only arrive at draw time, so samplers can't be
+shared per setting here: going past 16 needs argument buffers (open). In dev (or with `-Dmetalmc.stats=true`)
+each pipeline's slot table is logged once, e.g. `Projection=b0 Sampler0=t0/s0`.
 
 Options: MSL 3.0, macOS, native texture buffers, and `FLIP_VERTEX_Y` on vertex shaders. Pipeline state objects
 are built per attachment-format combination on first use and cached in the native pipeline. A pipeline that

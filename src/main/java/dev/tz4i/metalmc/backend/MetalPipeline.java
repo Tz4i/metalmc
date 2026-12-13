@@ -16,26 +16,30 @@ import dev.tz4i.metalmc.MetalNative;
 /**
  * A render pipeline: both SPIR-V stages translated to MSL (MslTranslator), compiled by Metal, plus the fixed
  * function state. The native side builds one MTLRenderPipelineState per attachment-format combination on first use.
- * A pipeline that fails to build has handle 0: its draws are skipped (logged once) instead of crashing the game.
+ * A pipeline that fails to build has handle 0 and no slots: its draws are skipped (logged once) instead of crashing
+ * the game.
  */
 final class MetalPipeline implements BackendRenderPipeline {
 	private final String name;
 	private final List<BindGroupLayout.UniformDescription> uniforms;
+	private final MslTranslator.Slots slots;
 	private long handle;
 	private boolean closed;
 
-	private MetalPipeline(String name, List<BindGroupLayout.UniformDescription> uniforms, long handle) {
+	private MetalPipeline(String name, List<BindGroupLayout.UniformDescription> uniforms, MslTranslator.Slots slots, long handle) {
 		this.name = name;
 		this.uniforms = uniforms;
+		this.slots = slots;
 		this.handle = handle;
 	}
 
 	static MetalPipeline create(long backend, BackendRenderPipeline.CreateInfo info) {
 		try {
+			MslTranslator.Slots slots = MslTranslator.Slots.assign(info.uniforms());
 			MslTranslator.Result vertex = null;
 			MslTranslator.Result fragment = null;
 			for (BackendRenderPipeline.CreateInfo.Shader shader : info.shaders()) {
-				MslTranslator.Result result = MslTranslator.translate(shader, info.uniforms());
+				MslTranslator.Result result = MslTranslator.translate(shader, info.uniforms(), slots);
 				if (shader.module().type() == ShaderType.VERTEX) {
 					vertex = result;
 				} else {
@@ -98,10 +102,13 @@ final class MetalPipeline implements BackendRenderPipeline {
 			if (handle == 0) {
 				throw new IllegalStateException(error[0]);
 			}
-			return new MetalPipeline(info.name(), info.uniforms(), handle);
+			if (MetalStats.LOG && !info.uniforms().isEmpty()) {
+				MetalMC.LOGGER.info("Metal backend: pipeline {} slots: {}", info.name(), slots.describe(info.uniforms()));
+			}
+			return new MetalPipeline(info.name(), info.uniforms(), slots, handle);
 		} catch (Exception e) {
 			MetalMC.LOGGER.error("Metal backend: pipeline {} failed: {}", info.name(), e.getMessage());
-			return new MetalPipeline(info.name(), info.uniforms(), 0);
+			return new MetalPipeline(info.name(), info.uniforms(), null, 0);
 		}
 	}
 
@@ -111,6 +118,11 @@ final class MetalPipeline implements BackendRenderPipeline {
 
 	List<BindGroupLayout.UniformDescription> uniforms() {
 		return uniforms;
+	}
+
+	/** Null when the pipeline failed to build. */
+	MslTranslator.Slots slots() {
+		return slots;
 	}
 
 	long handle() {

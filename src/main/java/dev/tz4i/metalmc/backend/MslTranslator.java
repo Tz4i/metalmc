@@ -19,8 +19,10 @@ import org.lwjgl.util.spvc.SpvcMslResourceBinding;
  * shipped with the game).
  *
  * Resource slots (the frontend has already renumbered every descriptor to set 0, binding = index in the
- * pipeline's uniform list):
- * - uniform/texel buffer i -> [[buffer(i)]] / [[texture(i)]]; combined image sampler i -> [[texture(i)]] + [[sampler(i)]]
+ * pipeline's uniform list). Each resource kind has its own counter (Slots), so a pipeline with many uniforms
+ * doesn't run into the push constants, the vertex buffers or Metal's per-stage limits:
+ * - uniform buffer -> [[buffer(n)]], n = 0, 1, ... skipping PUSH_CONSTANTS_INDEX, below VERTEX_BUFFER_BASE
+ * - texel buffer -> [[texture(n)]]; combined image sampler -> [[texture(n)]] + [[sampler(m)]] (m < MAX_SAMPLERS)
  * - push constants -> [[buffer(PUSH_CONSTANTS_INDEX)]]
  * - vertex buffer slot s -> [[buffer(VERTEX_BUFFER_BASE + s)]] (vertex descriptor, see the native side)
  *
@@ -31,6 +33,7 @@ import org.lwjgl.util.spvc.SpvcMslResourceBinding;
 final class MslTranslator {
 	static final int PUSH_CONSTANTS_INDEX = 14;
 	static final int VERTEX_BUFFER_BASE = 16;
+	static final int MAX_SAMPLERS = 16;   // Metal's sampler argument table per stage
 	private static final int MSL_VERSION = 3_00_00;   // MSL 3.0 (spvc_msl_make_version)
 
 	private MslTranslator() {
@@ -39,8 +42,63 @@ final class MslTranslator {
 	record Result(String source, String entryPoint) {
 	}
 
-	static Result translate(BackendRenderPipeline.CreateInfo.Shader shader, List<BindGroupLayout.UniformDescription> uniforms)
-			throws Exception {
+	/** Metal slot of each uniform (by uniform index) for its resource kind; -1 where the kind doesn't apply. */
+	record Slots(int[] buffer, int[] texture, int[] sampler) {
+		static Slots assign(List<BindGroupLayout.UniformDescription> uniforms) throws Exception {
+			int n = uniforms.size();
+			int[] buffer = new int[n];
+			int[] texture = new int[n];
+			int[] sampler = new int[n];
+			int nextBuffer = 0;
+			int nextTexture = 0;
+			int nextSampler = 0;
+			for (int i = 0; i < n; i++) {
+				buffer[i] = texture[i] = sampler[i] = -1;
+				BindGroupLayout.UniformDescription uniform = uniforms.get(i);
+				switch (uniform.type()) {
+					case UNIFORM_BUFFER -> {
+						if (nextBuffer == PUSH_CONSTANTS_INDEX) {
+							nextBuffer++;
+						}
+						if (nextBuffer >= VERTEX_BUFFER_BASE) {
+							throw new Exception("too many uniform buffers (" + uniform.name() + "): Metal slots 0-" + (VERTEX_BUFFER_BASE - 1)
+									+ " are used up");
+						}
+						buffer[i] = nextBuffer++;
+					}
+					case TEXEL_BUFFER -> texture[i] = nextTexture++;
+					case COMBINED_IMAGE_SAMPLER -> {
+						if (nextSampler >= MAX_SAMPLERS) {
+							throw new Exception("too many samplers (" + uniform.name() + "): Metal allows " + MAX_SAMPLERS + " per stage");
+						}
+						texture[i] = nextTexture++;
+						sampler[i] = nextSampler++;
+					}
+				}
+			}
+			return new Slots(buffer, texture, sampler);
+		}
+
+		/** e.g. "Projection=b0 Sampler0=t0/s0 CloudFaces=t1", for the log. */
+		String describe(List<BindGroupLayout.UniformDescription> uniforms) {
+			StringBuilder sb = new StringBuilder();
+			for (int i = 0; i < uniforms.size(); i++) {
+				sb.append(i == 0 ? "" : " ").append(uniforms.get(i).name()).append('=');
+				if (buffer[i] >= 0) {
+					sb.append('b').append(buffer[i]);
+				} else {
+					sb.append('t').append(texture[i]);
+					if (sampler[i] >= 0) {
+						sb.append("/s").append(sampler[i]);
+					}
+				}
+			}
+			return sb.toString();
+		}
+	}
+
+	static Result translate(BackendRenderPipeline.CreateInfo.Shader shader, List<BindGroupLayout.UniformDescription> uniforms,
+			Slots slots) throws Exception {
 		ShaderType type = shader.module().type();
 		int executionModel = type == ShaderType.VERTEX ? Spv.SpvExecutionModelVertex : Spv.SpvExecutionModelFragment;
 		IntBuffer spirv = shader.module().spv().asIntBuffer();
@@ -67,7 +125,8 @@ final class MslTranslator {
 			SpvcMslResourceBinding binding = SpvcMslResourceBinding.calloc(stack);
 			for (int i = 0; i < uniforms.size(); i++) {
 				Spvc.spvc_msl_resource_binding_init(binding);
-				binding.stage(executionModel).desc_set(0).binding(i).msl_buffer(i).msl_texture(i).msl_sampler(i);
+				binding.stage(executionModel).desc_set(0).binding(i).msl_buffer(Math.max(slots.buffer()[i], 0))
+						.msl_texture(Math.max(slots.texture()[i], 0)).msl_sampler(Math.max(slots.sampler()[i], 0));
 				check(Spvc.spvc_compiler_msl_add_resource_binding(compiler, binding), context, "bind uniform " + uniforms.get(i).name());
 			}
 			Spvc.spvc_msl_resource_binding_init(binding);

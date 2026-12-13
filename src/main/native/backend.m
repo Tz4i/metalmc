@@ -1155,15 +1155,16 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetBuffer(JNI
     [encoder.render setFragmentBuffer:buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index];
 }
 
-JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetTexture(JNIEnv *env, jclass cls, jlong encoderPtr, jint index,
-                                                                             jlong texturePtr, jlong samplerPtr) {
+// Texture and its sampler; their slots come from separate counters (MslTranslator.Slots).
+JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetTexture(JNIEnv *env, jclass cls, jlong encoderPtr, jint textureIndex,
+                                                                             jint samplerIndex, jlong texturePtr, jlong samplerPtr) {
     MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
     id<MTLTexture> texture = FROM_JAVA(id<MTLTexture>, texturePtr);
     id<MTLSamplerState> sampler = FROM_JAVA(id<MTLSamplerState>, samplerPtr);
-    [encoder.render setVertexTexture:texture atIndex:(NSUInteger)index];
-    [encoder.render setFragmentTexture:texture atIndex:(NSUInteger)index];
-    [encoder.render setVertexSamplerState:sampler atIndex:(NSUInteger)index];
-    [encoder.render setFragmentSamplerState:sampler atIndex:(NSUInteger)index];
+    [encoder.render setVertexTexture:texture atIndex:(NSUInteger)textureIndex];
+    [encoder.render setFragmentTexture:texture atIndex:(NSUInteger)textureIndex];
+    [encoder.render setVertexSamplerState:sampler atIndex:(NSUInteger)samplerIndex];
+    [encoder.render setFragmentSamplerState:sampler atIndex:(NSUInteger)samplerIndex];
 }
 
 // Texel buffer (e.g. the clouds' CloudFaces): a texture over the buffer's bytes. Made per bind; cheap, and Metal

@@ -687,10 +687,26 @@ Findings before starting:
   OpenGL backend, so Zink can't host it; Iris 1.12.3+ has a backend interface with a SPIR-V path instead).
   Zink is paused after step 3; shader packs are the next roadmap.
 
+### Shader packs phase 0: slot counters (2026-12-12)
+- Before: uniform i used Metal slot i for its buffer, texture and sampler alike, so uniform 14 would hit the
+  push constants, 16+ the vertex buffers, and a 17th uniform would pass Metal's 16 samplers.
+- Now `MslTranslator.Slots.assign` gives each kind its own counter once per pipeline (buffers 0.. skipping 14,
+  < 16; textures; samplers < 16), `translate` uses it for SPIRV-Cross, and `MetalRenderPass.setUniform` looks
+  the slot up in the bound pipeline's table. The frontend re-sends all uniforms after `setPipeline`
+  (FrontendRenderPass), so the table always matches. `nativePassSetTexture` takes separate texture and sampler
+  slots (ABI 25). Too many buffers/samplers -> pipeline fails with a clear log line (draws skipped).
+- In dev (or `-Dmetalmc.stats=true`) each pipeline logs its table once, e.g.
+  `sodium:pipeline/solid_terrain slots: u_Globals=b0 u_SectionTimeInfo=t0 u_LightTex=t1/s0 u_BlockTex=t2/s1`.
+- Tested in game: vanilla (195 pipelines, max 12 uniforms in `oit_accumulate_*`) and with Sodium (209
+  pipelines; Sodium terrain mixes a texel buffer with textures, so texture and sampler slots differ): looks right,
+  no pipeline failures.
+- Open: more than 16 samplers needs argument buffers (sampler slots are fixed at compile time, sampler objects
+  only arrive at draw time, so they can't be shared per setting here).
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- Shader packs on Metal: phase 0 groundwork (PROGRESS.md, `docs/plans/shader-packs.md`), starting with one slot
-  counter per resource kind in `MslTranslator`.
+- Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): multi-target passes (2-8 color targets)
+  and float render-target formats next, then depth sampling with comparison samplers.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

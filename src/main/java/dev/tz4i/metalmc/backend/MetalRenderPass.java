@@ -56,16 +56,20 @@ final class MetalRenderPass implements RenderPassBackend {
 
 	@Override
 	public void setUniform(int index, @Nullable Object value) {
-		if (value == null || pipeline == null) {
+		if (value == null || pipeline == null || pipeline.slots() == null) {
 			return;
 		}
 		MetalStats.uniforms++;
 		List<BindGroupLayout.UniformDescription> uniforms = pipeline.uniforms();
-		UniformType type = index < uniforms.size() ? uniforms.get(index).type() : null;
+		if (index < 0 || index >= uniforms.size()) {
+			return;
+		}
+		UniformType type = uniforms.get(index).type();
+		MslTranslator.Slots slots = pipeline.slots();
 		if (value instanceof GpuBufferSlice slice) {
 			if (type == UniformType.TEXEL_BUFFER) {
 				GpuFormat format = uniforms.get(index).gpuFormat();
-				if (!MetalNative.nativePassSetTexelBuffer(encoder, index, ((MetalBuffer) slice.buffer()).handle(), slice.offset(), slice.length(),
+				if (!MetalNative.nativePassSetTexelBuffer(encoder, slots.texture()[index], ((MetalBuffer) slice.buffer()).handle(), slice.offset(), slice.length(),
 						format.name(), format.blockSize()) && !warnedTexelBuffer) {
 					warnedTexelBuffer = true;
 					MetalMC.LOGGER.warn("Metal backend: texel buffer {} ({}, offset {}) could not be bound", uniforms.get(index).name(), format,
@@ -73,9 +77,14 @@ final class MetalRenderPass implements RenderPassBackend {
 				}
 				return;
 			}
-			MetalNative.nativePassSetBuffer(encoder, index, ((MetalBuffer) slice.buffer()).handle(), slice.offset());
+			if (slots.buffer()[index] >= 0) {
+				MetalNative.nativePassSetBuffer(encoder, slots.buffer()[index], ((MetalBuffer) slice.buffer()).handle(), slice.offset());
+			}
 		} else if (value instanceof TextureViewAndSampler pair) {
-			MetalNative.nativePassSetTexture(encoder, index, ((MetalTextureView) pair.view()).handle(), ((MetalSampler) pair.sampler()).handle());
+			if (slots.texture()[index] >= 0 && slots.sampler()[index] >= 0) {
+				MetalNative.nativePassSetTexture(encoder, slots.texture()[index], slots.sampler()[index], ((MetalTextureView) pair.view()).handle(),
+						((MetalSampler) pair.sampler()).handle());
+			}
 		}
 	}
 

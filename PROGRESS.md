@@ -76,10 +76,12 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last rele
 Full plan: `docs/plans/shader-packs.md`. Iris 1.12.3+ has its own backend interface (`RenderBackend`) with a
 Vulkan path that already hands over SPIR-V, so packs can reach Metal through SPIRV-Cross like the rest of MetalMC,
 with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
-0. **Groundwork in MetalMC (small):** own Metal slot counter per resource kind in `MslTranslator` (packs use 20+
-   textures; samplers are capped at 16 per stage, so share them), multi-target passes (2-8 color targets with
-   their own blend), float render-target formats, depth sampled as a texture and with comparison samplers.
-   Better message when Iris is installed.
+0. **Groundwork in MetalMC (small):**
+   - ~~Own Metal slot counter per resource kind~~ done 2026-12-12 (`MslTranslator.Slots`, checked in game with
+     and without Sodium). Still open: more than 16 samplers (needs argument buffers; sharing per sampler
+     setting isn't possible because sampler slots are fixed at compile time).
+   - Multi-target passes (2-8 color targets with their own blend), float render-target formats, depth sampled
+     as a texture and with comparison samplers. Better message when Iris is installed.
 1. **Test ReShader (days):** Pumice, then BSL and Complementary Reimagined. Fix MetalMC gaps, compare FPS with
    Vulkan.
 2. **Iris on Metal (weeks to months):** ask the Iris team for an extension point first; prototype with a mixin
