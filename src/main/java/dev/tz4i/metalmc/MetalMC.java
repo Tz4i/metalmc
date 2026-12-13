@@ -34,6 +34,9 @@ public class MetalMC implements ClientModInitializer {
 				.orElse("not loaded");
 		LOGGER.info("MetalMC starting (Sodium {})", sodiumVersion);
 		dev.tz4i.metalmc.hud.Hologram.register();   // also useful with Metal off: it says so
+		if (Boolean.getBoolean("metalmc.selfTest")) {   // development: `./gradlew runClient -PselfTest`
+			dev.tz4i.metalmc.debug.SelfTest.register();
+		}
 
 		if (!config.enabled) {
 			LOGGER.info("Metal is disabled by config/-Dmetalmc.enabled=false");

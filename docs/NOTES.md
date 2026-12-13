@@ -703,10 +703,28 @@ Findings before starting:
 - Open: more than 16 samplers needs argument buffers (sampler slots are fixed at compile time, sampler objects
   only arrive at draw time, so they can't be shared per setting here).
 
+### Shader packs phase 0: multi-target passes (2026-12-12)
+- Reading the code first: the native side already sizes everything for 8 targets (`passColorFormats[8]`,
+  `beginPass`, pass merging, the pipeline-state key), Java and native handle null attachments and a clear or load
+  per attachment, `MetalDevice` reports `maxColorAttachments` = 8, and the format table covers every `GpuFormat`
+  except the 3-component ones. Vanilla already uses 2 targets (Improved Transparency's `oit_transmittance`,
+  RGBA16_FLOAT additive) and RGBA32_FLOAT with MAX blend.
+- New dev self-test `debug/SelfTest` (`./gradlew runClient -PselfTest`, i.e. `-Dmetalmc.selfTest=true`): runs once
+  at the title screen through the game's own path (own `ShaderSource` with inline GLSL -> `compilePipeline` ->
+  render pass -> `copyTextureToBuffer` -> fence -> map) and logs OK/FAIL per target. Works on any backend.
+- Results on the M4 (Metal): all OK.
+  - Mixed pass: RGBA8_UNORM; RGBA16_FLOAT additive onto loaded 0.5; RG11B10_FLOAT; R32_FLOAT; RG16_UNORM;
+    RGB10A2_UNORM; an unused slot 6; RGBA16_FLOAT with write mask R+A over a clear.
+  - 8 x RGBA16_FLOAT (64 B/pixel) and 8 x RGBA32_FLOAT (128 B/pixel) both render with the right values: no
+    per-pixel size problem on Apple9. Older chips (M1 = Apple7, M2 = Apple8) not checked.
+- Left for ReShader phase 1: 3-component formats (RGB8, RGB16, RGB16_FLOAT, RGB32_FLOAT) have no Metal render
+  target format. Padding to RGBA is fine for GPU-only textures; CPU uploads/readbacks would need conversion.
+  Decide once real packs show which formats they ask for.
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): multi-target passes (2-8 color targets)
-  and float render-target formats next, then depth sampling with comparison samplers.
+- Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth sampled as a texture and with
+  comparison samplers (shadow maps) next; the self-test can cover it.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

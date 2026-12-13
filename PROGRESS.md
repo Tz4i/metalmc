@@ -80,8 +80,11 @@ with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
    - ~~Own Metal slot counter per resource kind~~ done 2026-12-12 (`MslTranslator.Slots`, checked in game with
      and without Sodium). Still open: more than 16 samplers (needs argument buffers; sharing per sampler
      setting isn't possible because sampler slots are fixed at compile time).
-   - Multi-target passes (2-8 color targets with their own blend), float render-target formats, depth sampled
-     as a texture and with comparison samplers. Better message when Iris is installed.
+   - ~~Multi-target passes and float render targets~~ checked 2026-12-12 (no code change needed; dev self-test
+     `./gradlew runClient -PselfTest`, `debug/SelfTest`): 8 targets with mixed formats, per-target blend and
+     write mask, load vs clear, an unused slot, and 8 x RGBA32_FLOAT (128 B/pixel) all right on the M4. Older
+     chips (M1/M2) not checked. 3-component formats (RGB8, RGB16, RGB16_FLOAT, RGB32_FLOAT) still refused.
+   - Depth sampled as a texture and with comparison samplers. Better message when Iris is installed.
 1. **Test ReShader (days):** Pumice, then BSL and Complementary Reimagined. Fix MetalMC gaps, compare FPS with
    Vulkan.
 2. **Iris on Metal (weeks to months):** ask the Iris team for an extension point first; prototype with a mixin

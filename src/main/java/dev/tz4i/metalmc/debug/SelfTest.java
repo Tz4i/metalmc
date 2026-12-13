@@ -1,0 +1,362 @@
+package dev.tz4i.metalmc.debug;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.GpuFence;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.blaze3d.systems.RenderSystem;
+
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.resources.Identifier;
+
+import org.joml.Vector4f;
+import org.joml.Vector4fc;
+import org.jspecify.annotations.Nullable;
+
+import dev.tz4i.metalmc.MetalMC;
+
+/**
+ * Development self-test for render passes with many color targets (shader-pack groundwork). Runs once when the
+ * title screen is up, only with `-Dmetalmc.selfTest=true` (`./gradlew runClient -PselfTest`). It goes through the
+ * game's own path (GLSL -> SPIR-V -> backend pipeline -> render pass -> copyTextureToBuffer), so it works on any
+ * backend, and logs one OK/FAIL line per target.
+ *
+ * 1. Eight targets in one pass, mixed formats, a different blend / write mask per target, one target loaded instead
+ *    of cleared, and an unused slot (6) in the middle.
+ * 2. Size limit probes: 8 x RGBA16_FLOAT (64 bytes per pixel) and 8 x RGBA32_FLOAT (128 bytes per pixel). These
+ *    may be over the GPU's per-pixel limit: the expected result is "rendered" or a logged failure, never a crash.
+ */
+public final class SelfTest {
+	private static final int SIZE = 4;
+	private static boolean done;
+
+	private SelfTest() {
+	}
+
+	public static void register() {
+		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+			if (!done && mc.gui.overlay() == null && mc.gui.screen() instanceof TitleScreen) {
+				done = true;
+				try {
+					run();
+				} catch (Throwable t) {
+					MetalMC.LOGGER.error("[selftest] crashed", t);
+				}
+			}
+		});
+	}
+
+	// ---- shaders (Vulkan-style GLSL like the game's core shaders) ----
+
+	private static final String VERTEX = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			void main() {
+			    vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+			    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+			}
+			""";
+
+	private static final String FRAGMENT_MIXED = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			layout(location = 0) out vec4 o0;
+			layout(location = 1) out vec4 o1;
+			layout(location = 2) out vec4 o2;
+			layout(location = 3) out vec4 o3;
+			layout(location = 4) out vec4 o4;
+			layout(location = 5) out vec4 o5;
+			layout(location = 7) out vec4 o7;
+			void main() {
+			    o0 = vec4(0.25, 0.5, 0.75, 1.0);
+			    o1 = vec4(0.25, 0.25, 0.25, 0.25);
+			    o2 = vec4(1.5, 2.0, 0.5, 1.0);
+			    o3 = vec4(3.25, 0.0, 0.0, 1.0);
+			    o4 = vec4(0.5, 0.25, 0.0, 1.0);
+			    o5 = vec4(1.0, 0.0, 1.0, 1.0 / 3.0);
+			    o7 = vec4(1.0, 1.0, 1.0, 1.0);
+			}
+			""";
+
+	private static final String FRAGMENT_ALL8 = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			layout(location = 0) out vec4 o0;
+			layout(location = 1) out vec4 o1;
+			layout(location = 2) out vec4 o2;
+			layout(location = 3) out vec4 o3;
+			layout(location = 4) out vec4 o4;
+			layout(location = 5) out vec4 o5;
+			layout(location = 6) out vec4 o6;
+			layout(location = 7) out vec4 o7;
+			void main() {
+			    o0 = vec4(0.5); o1 = vec4(1.0); o2 = vec4(1.5); o3 = vec4(2.0);
+			    o4 = vec4(2.5); o5 = vec4(3.0); o6 = vec4(3.5); o7 = vec4(4.0);
+			}
+			""";
+
+	private static Identifier id(String path) {
+		return Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, path);
+	}
+
+	private static final class Source implements ShaderSource {
+		@Override
+		public @Nullable String getShader(Identifier shader, ShaderType type) {
+			if (type == ShaderType.VERTEX) {
+				return shader.getPath().equals("selftest/quad") ? VERTEX : null;
+			}
+			return switch (shader.getPath()) {
+				case "selftest/mixed" -> FRAGMENT_MIXED;
+				case "selftest/all8" -> FRAGMENT_ALL8;
+				default -> null;
+			};
+		}
+
+		@Override
+		public ShaderSource.@Nullable CachedIncludeSource getInclude(Identifier include) {
+			return null;
+		}
+
+		@Override
+		public void close() {
+		}
+	}
+
+	// ---- test cases ----
+
+	/** One color target: its pipeline state, its clear value (null = loaded, pre-filled with `prefill`), and a check. */
+	private record Target(@Nullable ColorTargetState state, @Nullable Vector4f clear, @Nullable Vector4f prefill, float[] expect, String what) {
+		static Target unused() {
+			return new Target(null, null, null, new float[0], "unused slot");
+		}
+	}
+
+	private static void run() {
+		GpuDevice device = RenderSystem.getDevice();
+		String backend = device.getDeviceInfo().backendName();
+		MetalMC.LOGGER.info("[selftest] multi-target render passes on {}", backend);
+
+		List<Target> mixed = List.of(
+				new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, 15), new Vector4f(0, 0, 0, 0), null,
+						new float[] { 0.25f, 0.5f, 0.75f, 1f }, "RGBA8_UNORM, no blend"),
+				new Target(new ColorTargetState(Optional.of(BlendFunction.ADDITIVE), GpuFormat.RGBA16_FLOAT, 15), null,
+						new Vector4f(0.5f, 0.5f, 0.5f, 0.5f), new float[] { 0.75f, 0.75f, 0.75f, 0.75f }, "RGBA16_FLOAT, additive onto loaded 0.5"),
+				new Target(new ColorTargetState(Optional.empty(), GpuFormat.RG11B10_FLOAT, 15), new Vector4f(0, 0, 0, 0), null,
+						new float[] { 1.5f, 2.0f, 0.5f }, "RG11B10_FLOAT"),
+				new Target(new ColorTargetState(Optional.empty(), GpuFormat.R32_FLOAT, 15), new Vector4f(0, 0, 0, 0), null,
+						new float[] { 3.25f }, "R32_FLOAT"),
+				new Target(new ColorTargetState(Optional.empty(), GpuFormat.RG16_UNORM, 15), new Vector4f(0, 0, 0, 0), null,
+						new float[] { 0.5f, 0.25f }, "RG16_UNORM"),
+				new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGB10A2_UNORM, 15), new Vector4f(0, 0, 0, 0), null,
+						new float[] { 1f, 0f, 1f, 1f / 3f }, "RGB10A2_UNORM"),
+				Target.unused(),
+				new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, 1 | 8), new Vector4f(0.1f, 0.2f, 0.3f, 0.4f), null,
+						new float[] { 1f, 0.2f, 0.3f, 1f }, "RGBA16_FLOAT, write mask R+A over clear"));
+		boolean ok = runCase(device, "mixed", "selftest/mixed", mixed, true);
+
+		List<Target> wide16 = new ArrayList<>();
+		List<Target> wide32 = new ArrayList<>();
+		for (int i = 0; i < 8; i++) {
+			float v = 0.5f * (i + 1);
+			float[] expect = { v, v, v, v };
+			wide16.add(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, 15), new Vector4f(0, 0, 0, 0), null, expect,
+					"RGBA16_FLOAT"));
+			wide32.add(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, 15), new Vector4f(0, 0, 0, 0), null, expect,
+					"RGBA32_FLOAT"));
+		}
+		runCase(device, "8 x RGBA16_FLOAT (64 B/pixel)", "selftest/all8", wide16, false);
+		runCase(device, "8 x RGBA32_FLOAT (128 B/pixel)", "selftest/all8", wide32, false);
+		MetalMC.LOGGER.info("[selftest] multi-target mixed pass: {}", ok ? "ALL OK" : "FAILED (see lines above)");
+	}
+
+	/** Returns true when every target matched. `strict`: a target that wasn't drawn counts as a failure. */
+	private static boolean runCase(GpuDevice device, String name, String fragment, List<Target> targets, boolean strict) {
+		RenderPipeline.Builder builder = RenderPipeline.builder()
+				.withLocation(id("pipeline/selftest_" + fragment.substring(fragment.indexOf('/') + 1)))
+				.withVertexShader(id("selftest/quad"))
+				.withFragmentShader(id(fragment))
+				.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+				.withCull(false);
+		for (int i = 0; i < targets.size(); i++) {
+			ColorTargetState state = targets.get(i).state();
+			if (state == null) {
+				builder.withUnusedColorTargetState(i);
+			} else {
+				builder.withColorTargetState(i, state);
+			}
+		}
+		CompiledRenderPipeline pipeline;
+		try (Source source = new Source()) {
+			pipeline = device.compilePipeline(builder.build(), source, Runnable::run).join().finishCompile();
+		}
+		if (pipeline == null) {
+			MetalMC.LOGGER.warn("[selftest] {}: pipeline did not compile", name);
+			return false;
+		}
+
+		List<GpuTexture> textures = new ArrayList<>();
+		List<GpuTextureView> views = new ArrayList<>();
+		List<GpuBuffer> buffers = new ArrayList<>();
+		boolean ok = true;
+		try {
+			CommandEncoder encoder = device.createCommandEncoder();
+			RenderPassDescriptor.Builder pass = RenderPassDescriptor.builder(() -> "metalmc selftest " + name)
+					.withRenderArea(new RenderPass.RenderArea(0, 0, SIZE, SIZE));
+			for (Target t : targets) {
+				if (t.state() == null) {
+					textures.add(null);
+					views.add(null);
+					buffers.add(null);
+					pass.withUnusedColorAttachment();
+					continue;
+				}
+				GpuFormat format = t.state().format();
+				GpuTexture texture = device.createTexture("metalmc selftest " + format,
+						GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST, format, SIZE, SIZE, 1, 1);
+				GpuTextureView view = device.createTextureView(texture);
+				textures.add(texture);
+				views.add(view);
+				buffers.add(device.createBuffer(() -> "metalmc selftest readback", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST,
+						(long) SIZE * SIZE * format.blockSize()));
+				if (t.prefill() != null) {
+					encoder.clearColorTexture(texture, t.prefill());
+				}
+				pass.withColorAttachment(view, t.clear() != null ? Optional.<Vector4fc>of(t.clear()) : Optional.<Vector4fc>empty());
+			}
+			try (RenderPass renderPass = encoder.createRenderPass(pass.build())) {
+				renderPass.setPipeline(pipeline);
+				renderPass.draw(3, 1, 0, 0);
+			}
+			for (int i = 0; i < targets.size(); i++) {
+				if (textures.get(i) != null) {
+					encoder.copyTextureToBuffer(textures.get(i), buffers.get(i), 0, () -> {
+					}, 0);
+				}
+			}
+			GpuFence fence = encoder.createFence();
+			encoder.submit();
+			if (!fence.awaitCompletion(TimeUnit.SECONDS.toNanos(5))) {
+				MetalMC.LOGGER.warn("[selftest] {}: GPU did not finish in 5 s", name);
+				fence.close();
+				return false;
+			}
+			fence.close();
+
+			int drawn = 0;
+			for (int i = 0; i < targets.size(); i++) {
+				Target t = targets.get(i);
+				if (t.state() == null) {
+					continue;
+				}
+				float[] got;
+				try (GpuBufferSlice.MappedView mapped = buffers.get(i).map(true, false)) {
+					ByteBuffer data = mapped.data().order(ByteOrder.LITTLE_ENDIAN);
+					data.position((SIZE * 1 + 1) * t.state().format().blockSize());   // pixel (1, 1), rows packed
+					got = decode(t.state().format(), data);
+				}
+				boolean match = matches(got, t.expect());
+				boolean untouched = t.clear() != null && matches(got, clearOf(t));
+				if (!untouched) {
+					drawn++;
+				}
+				ok &= match;
+				MetalMC.LOGGER.info("[selftest] {} target {} {}: {} got {} want {}", name, i, t.what(), match ? "OK  " : "FAIL",
+						fmt(got), fmt(t.expect()));
+			}
+			if (!strict) {
+				MetalMC.LOGGER.info("[selftest] {}: {}", name, drawn > 0 ? "rendered (" + (ok ? "values right" : "values WRONG") + ")"
+						: "not rendered (pipeline state refused, see the Metal backend lines above; no crash)");
+			}
+		} finally {
+			for (GpuTextureView v : views) {
+				if (v != null) {
+					v.close();
+				}
+			}
+			for (GpuTexture t : textures) {
+				if (t != null) {
+					t.close();
+				}
+			}
+			for (GpuBuffer b : buffers) {
+				if (b != null) {
+					b.close();
+				}
+			}
+			pipeline.close();
+		}
+		return ok;
+	}
+
+	private static float[] clearOf(Target t) {
+		Vector4f c = t.clear();
+		return new float[] { c.x, c.y, c.z, c.w };
+	}
+
+	private static boolean matches(float[] got, float[] want) {
+		for (int i = 0; i < Math.min(got.length, want.length); i++) {
+			if (Math.abs(got[i] - want[i]) > 0.01f) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static String fmt(float[] v) {
+		StringBuilder sb = new StringBuilder("(");
+		for (int i = 0; i < v.length; i++) {
+			sb.append(i == 0 ? "" : ", ").append(String.format("%.3f", v[i]));
+		}
+		return sb.append(')').toString();
+	}
+
+	private static float[] decode(GpuFormat format, ByteBuffer d) {
+		return switch (format) {
+			case RGBA8_UNORM -> new float[] { (d.get() & 0xFF) / 255f, (d.get() & 0xFF) / 255f, (d.get() & 0xFF) / 255f, (d.get() & 0xFF) / 255f };
+			case RGBA16_FLOAT -> new float[] { Float.float16ToFloat(d.getShort()), Float.float16ToFloat(d.getShort()),
+					Float.float16ToFloat(d.getShort()), Float.float16ToFloat(d.getShort()) };
+			case RGBA32_FLOAT -> new float[] { d.getFloat(), d.getFloat(), d.getFloat(), d.getFloat() };
+			case R32_FLOAT -> new float[] { d.getFloat() };
+			case RG16_UNORM -> new float[] { (d.getShort() & 0xFFFF) / 65535f, (d.getShort() & 0xFFFF) / 65535f };
+			case RGB10A2_UNORM -> {
+				int v = d.getInt();
+				yield new float[] { (v & 0x3FF) / 1023f, ((v >>> 10) & 0x3FF) / 1023f, ((v >>> 20) & 0x3FF) / 1023f, ((v >>> 30) & 0x3) / 3f };
+			}
+			case RG11B10_FLOAT -> {
+				int v = d.getInt();
+				yield new float[] { smallFloat(v & 0x7FF, 6), smallFloat((v >>> 11) & 0x7FF, 6), smallFloat((v >>> 22) & 0x3FF, 5) };
+			}
+			default -> new float[0];
+		};
+	}
+
+	/** Unsigned small float (5-bit exponent, `mantissaBits` mantissa), as in RG11B10_FLOAT. */
+	private static float smallFloat(int bits, int mantissaBits) {
+		int exponent = bits >>> mantissaBits;
+		int mantissa = bits & ((1 << mantissaBits) - 1);
+		float m = mantissa / (float) (1 << mantissaBits);
+		return exponent == 0 ? m * (float) Math.pow(2, -14) : (float) Math.pow(2, exponent - 15) * (1 + m);
+	}
+}

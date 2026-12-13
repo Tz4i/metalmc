@@ -33,6 +33,10 @@ loom {
 			if (project.hasProperty('metalTrace')) {
 				vmArg '-Dmetalmc.trace=true'
 			}
+			// `-PselfTest`: run the multi-target render pass self-test once at the title screen (see debug/SelfTest).
+			if (project.hasProperty('selfTest')) {
+				vmArg '-Dmetalmc.selfTest=true'
+			}
 			// `-PjvmFlags="-Dmetalmc.enabled=false"`: extra JVM flags for testing (space separated).
 			if (project.hasProperty('jvmFlags')) {
 				project.property('jvmFlags').toString().split(' ').each { vmArg it }
