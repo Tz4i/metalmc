@@ -53,3 +53,6 @@ references/
 # experiments outside the mod (not shipped)
 
 spikes/
+
+# graphify knowledge graph output
+graphify-out/
