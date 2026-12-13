@@ -1,21 +1,21 @@
-From 522a174faafb0f49223a32827976f95153eaffc3 Mon Sep 17 00:00:00 2001
+From c95c6547d1446da2176c8abfb3eb5125748e2a6e Mon Sep 17 00:00:00 2001
 From: MetalMC <metalmc@localhost>
 Date: Thu, 10 Dec 2026 11:33:55 -0700
 Subject: [PATCH 3/3] zink, egl: import Metal textures as EGL images
 
 Generated-by: LLM
 ---
- src/egl/drivers/dri2/egl_dri2.c              | 57 ++++++++++++++++++++
- src/gallium/drivers/zink/zink_device_info.py |  1 +
- src/gallium/drivers/zink/zink_resource.c     | 46 ++++++++++++++++
- src/gallium/frontends/dri/dri2.c             | 39 ++++++++++++++
- src/gallium/frontends/dri/dri_util.h         |  5 ++
- src/gallium/include/frontend/winsys_handle.h |  1 +
- src/gallium/targets/dri/dri.sym.in           |  1 +
- 7 files changed, 150 insertions(+)
+ src/egl/drivers/dri2/egl_dri2.c              |  61 +++++++++
+ src/gallium/drivers/zink/zink_device_info.py |   1 +
+ src/gallium/drivers/zink/zink_resource.c     |  46 +++++++
+ src/gallium/frontends/dri/dri2.c             | 124 +++++++++++++++++++
+ src/gallium/frontends/dri/dri_util.h         |   5 +
+ src/gallium/include/frontend/winsys_handle.h |   1 +
+ src/gallium/targets/dri/dri.sym.in           |   1 +
+ 7 files changed, 239 insertions(+)
 
 diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
-index 3fab818..d7c49fc 100644
+index 3fab818..c4fb24f 100644
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
 @@ -2505,6 +2505,7 @@ dri2_create_image_dma_buf(_EGLDisplay *disp, _EGLContext *ctx,
@@ -26,7 +26,7 @@ index 3fab818..d7c49fc 100644
  /**
   * Checks if we can support EGL_MESA_image_dma_buf_export on this image.
  
-@@ -2628,6 +2629,58 @@ dri2_export_dma_buf_image_mesa(_EGLDisplay *disp, _EGLImage *img, int *fds,
+@@ -2628,6 +2629,62 @@ dri2_export_dma_buf_image_mesa(_EGLDisplay *disp, _EGLImage *img, int *fds,
  
  #endif
  
@@ -36,7 +36,7 @@ index 3fab818..d7c49fc 100644
 +                                EGLClientBuffer buffer, const EGLint *attr_list)
 +{
 +   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
-+   EGLint width = 0, height = 0, fourcc = 0;
++   EGLint width = 0, height = 0, fourcc = 0, internal_format = 0;
 +   unsigned error = __DRI_IMAGE_ERROR_SUCCESS;
 +
 +   if (ctx != NULL) {
@@ -58,19 +58,23 @@ index 3fab818..d7c49fc 100644
 +      case EGL_LINUX_DRM_FOURCC_EXT:
 +         fourcc = attr_list[i + 1];
 +         break;
++      case EGL_TEXTURE_INTERNAL_FORMAT_ANGLE:
++         internal_format = attr_list[i + 1];
++         break;
 +      default:
 +         _eglError(EGL_BAD_PARAMETER, "unsupported attribute");
 +         return NULL;
 +      }
 +   }
-+   if (width <= 0 || height <= 0 || !fourcc) {
-+      _eglError(EGL_BAD_PARAMETER, "width, height and fourcc are required");
++   if (width <= 0 || height <= 0 || (!fourcc == !internal_format)) {
++      _eglError(EGL_BAD_PARAMETER,
++                "width, height and one of fourcc or internal format are required");
 +      return NULL;
 +   }
 +
 +   struct dri_image *dri_image = dri2_from_metal_texture(
-+      dri2_dpy->dri_screen_render_gpu, width, height, fourcc, buffer, &error,
-+      NULL);
++      dri2_dpy->dri_screen_render_gpu, width, height, fourcc, internal_format,
++      buffer, &error, NULL);
 +
 +   EGLint egl_error = egl_error_from_dri_image_error(error);
 +   if (egl_error != EGL_SUCCESS)
@@ -85,7 +89,7 @@ index 3fab818..d7c49fc 100644
  _EGLImage *
  dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
                        EGLClientBuffer buffer, const EGLint *attr_list)
-@@ -2652,6 +2705,10 @@ dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
+@@ -2652,6 +2709,10 @@ dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
  #ifdef HAVE_BIND_WL_DISPLAY
     case EGL_WAYLAND_BUFFER_WL:
        return dri2_create_image_wayland_wl_buffer(disp, ctx, buffer, attr_list);
@@ -194,20 +198,99 @@ index 0de19b3..58f7662 100644
        pscreen->resource_from_user_memory = zink_resource_from_user_memory;
     }
 diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
-index b8b732c..98ad22c 100644
+index b8b732c..0ddb04f 100644
 --- a/src/gallium/frontends/dri/dri2.c
 +++ b/src/gallium/frontends/dri/dri2.c
-@@ -1302,6 +1302,45 @@ dri2_query_dma_buf_format_modifier_attribs(struct dri_screen *screen,
+@@ -1302,6 +1302,130 @@ dri2_query_dma_buf_format_modifier_attribs(struct dri_screen *screen,
     }
  }
  
++static enum pipe_format
++metal_internal_format_to_pipe(int internal_format)
++{
++   switch (internal_format) {
++   case GL_RGBA8:
++      return PIPE_FORMAT_R8G8B8A8_UNORM;
++   case GL_SRGB8_ALPHA8:
++      return PIPE_FORMAT_R8G8B8A8_SRGB;
++   case GL_RGBA16F:
++      return PIPE_FORMAT_R16G16B16A16_FLOAT;
++   case GL_RGBA32F:
++      return PIPE_FORMAT_R32G32B32A32_FLOAT;
++   case GL_DEPTH_COMPONENT16:
++      return PIPE_FORMAT_Z16_UNORM;
++   case GL_DEPTH_COMPONENT32F:
++      return PIPE_FORMAT_Z32_FLOAT;
++   case GL_DEPTH32F_STENCIL8:
++      return PIPE_FORMAT_Z32_FLOAT_S8X24_UINT;
++   default:
++      return PIPE_FORMAT_NONE;
++   }
++}
++
++static struct dri_image *
++dri2_from_metal_texture_internal_format(struct dri_screen *screen,
++                                        int width, int height,
++                                        int internal_format, void *texture,
++                                        unsigned *error, void *loaderPrivate)
++{
++   struct pipe_screen *pscreen = screen->base.screen;
++   enum pipe_format format = metal_internal_format_to_pipe(internal_format);
++   if (format == PIPE_FORMAT_NONE) {
++      *error = __DRI_IMAGE_ERROR_BAD_MATCH;
++      return NULL;
++   }
++
++   bool zs = util_format_is_depth_or_stencil(format);
++   struct pipe_resource templ;
++   memset(&templ, 0, sizeof(templ));
++   templ.target = screen->target;
++   templ.format = format;
++   templ.width0 = width;
++   templ.height0 = height;
++   templ.depth0 = 1;
++   templ.array_size = 1;
++   templ.bind = PIPE_BIND_SAMPLER_VIEW |
++                (zs ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET);
++   if (!pscreen->is_format_supported(pscreen, format, templ.target, 0, 0,
++                                     templ.bind)) {
++      *error = __DRI_IMAGE_ERROR_BAD_MATCH;
++      return NULL;
++   }
++
++   struct winsys_handle whandle;
++   memset(&whandle, 0, sizeof(whandle));
++   whandle.type = WINSYS_HANDLE_TYPE_METAL_TEXTURE;
++   whandle.com_obj = texture;
++   whandle.format = format;
++   whandle.modifier = DRM_FORMAT_MOD_INVALID;
++
++   struct dri_image *img = CALLOC_STRUCT(dri_image);
++   if (!img) {
++      *error = __DRI_IMAGE_ERROR_BAD_ALLOC;
++      return NULL;
++   }
++   img->texture = pscreen->resource_from_handle(pscreen, &templ, &whandle,
++                                                PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
++   if (!img->texture) {
++      FREE(img);
++      *error = __DRI_IMAGE_ERROR_BAD_ALLOC;
++      return NULL;
++   }
++   img->internal_format = internal_format;
++   img->in_fence_fd = -1;
++   img->loader_private = loaderPrivate;
++   img->screen = screen;
++   *error = __DRI_IMAGE_ERROR_SUCCESS;
++   return img;
++}
++
 +struct dri_image *
 +dri2_from_metal_texture(struct dri_screen *screen,
 +                        int width, int height, int fourcc,
-+                        void *texture, unsigned *error,
-+                        void *loaderPrivate)
++                        int internal_format, void *texture,
++                        unsigned *error, void *loaderPrivate)
 +{
-+   const struct dri2_format_mapping *map = dri2_get_mapping_by_fourcc(fourcc);
 +   unsigned unused_error;
 +   if (!error)
 +      error = &unused_error;
@@ -216,6 +299,12 @@ index b8b732c..98ad22c 100644
 +      *error = __DRI_IMAGE_ERROR_BAD_PARAMETER;
 +      return NULL;
 +   }
++   if (!fourcc)
++      return dri2_from_metal_texture_internal_format(screen, width, height,
++                                                     internal_format, texture,
++                                                     error, loaderPrivate);
++
++   const struct dri2_format_mapping *map = dri2_get_mapping_by_fourcc(fourcc);
 +   if (!map || map->nplanes != 1) {
 +      *error = __DRI_IMAGE_ERROR_BAD_MATCH;
 +      return NULL;
@@ -244,7 +333,7 @@ index b8b732c..98ad22c 100644
  dri2_from_dma_bufs(struct dri_screen *screen,
                      int width, int height, int fourcc,
 diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
-index 2b6ca28..17c4662 100644
+index 2b6ca28..eb3e7c5 100644
 --- a/src/gallium/frontends/dri/dri_util.h
 +++ b/src/gallium/frontends/dri/dri_util.h
 @@ -206,6 +206,11 @@ dri2_validate_usage(struct dri_image *image, unsigned int use);
@@ -253,8 +342,8 @@ index 2b6ca28..17c4662 100644
  PUBLIC struct dri_image *
 +dri2_from_metal_texture(struct dri_screen *screen,
 +                        int width, int height, int fourcc,
-+                        void *texture, unsigned *error,
-+                        void *loaderPrivate);
++                        int internal_format, void *texture,
++                        unsigned *error, void *loaderPrivate);
 +PUBLIC struct dri_image *
  dri2_from_dma_bufs(struct dri_screen *screen,
                      int width, int height, int fourcc,

@@ -670,14 +670,19 @@ Findings before starting:
   targets already use that row order (flip only at present), so GL output likely lines up: check in game.
 - MetalMC's real targets (ShaderRead | PixelFormatView | RenderTarget, no ShaderWrite) were refused: KK 26.3.2
   asks ShaderWrite for TRANSFER_DST. Backported upstream commit 8372b9c3 (MR 45226) as patch 0001: now OK.
-- Not done: depth. MetalMC uses Depth32Float / Depth32Float_Stencil8, which DRM fourcc can't express; idea: take
-  the format from the MTLTexture itself (Zink is built as Objective-C), and check glEGLImageTargetTexStorageEXT
-  accepts depth formats.
+- Depth works too: instead of a fourcc, pass ANGLE's `EGL_TEXTURE_INTERNAL_FORMAT_ANGLE` with a GL sized format.
+  Tested (MetalMC's usage): GL_RGBA8 (`INTERNAL_FORMAT=1 egl_import_test`), GL_DEPTH_COMPONENT32F,
+  GL_DEPTH32F_STENCIL8, GL_DEPTH_COMPONENT16 (`egl_depth_test d32|d32s8|d16`): Metal depth -> GL depth test,
+  GL depth writes -> Metal reads, GL stencil clear -> Metal reads, GL samples the depth texture: all OK.
+  Mapped but untested: GL_SRGB8_ALPHA8, GL_RGBA16F, GL_RGBA32F. A wrong format for the texture is refused (EGL
+  error, no crash).
+- Wiring rule for later: pick the GL format from the texture's MTLPixelFormat, not renderpearl's format name.
+  backend.m stores D24_UNORM_S8_UINT as Depth32Float_Stencil8, so it must be imported as GL_DEPTH32F_STENCIL8.
 - Mesa's AGENTS.md policy: AI-made commits carry `Generated-by: LLM`, no AI code comments or commit prose in
   Mesa code, nothing posted to Mesa's GitLab by an AI (noted in mesa/README.md).
 
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
-- OpenGL mods on Metal: next is depth sharing (rest of roadmap step 3), then step 4 (GPU sync between MetalMC's
-  queue and Zink's instead of glFinish/waitUntilCompleted). Also: SPIRV-Tools static, load KosmicKrisp without the loader.
+- OpenGL mods on Metal: next is roadmap step 4 (GPU sync between MetalMC's queue and Zink's instead of
+  glFinish/waitUntilCompleted). Also: SPIRV-Tools static, load KosmicKrisp without the loader.
 - mc1.20.1: fixes only.

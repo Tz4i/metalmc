@@ -68,6 +68,10 @@ int main(void) {
     printf("GL %s | %s\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
 
     EGLAttrib ia[] = { EGL_WIDTH, W, EGL_HEIGHT, H, EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_ABGR8888, EGL_NONE };
+    if (getenv("INTERNAL_FORMAT")) { // format by GL sized format instead of DRM fourcc
+        ia[4] = EGL_TEXTURE_INTERNAL_FORMAT_ANGLE; ia[5] = GL_RGBA8;
+        printf("format: EGL_TEXTURE_INTERNAL_FORMAT_ANGLE = GL_RGBA8\n");
+    }
     EGLImage img = eglCreateImage(d, EGL_NO_CONTEXT, EGL_METAL_TEXTURE_ANGLE, (__bridge EGLClientBuffer)tex, ia);
     if (img == EGL_NO_IMAGE) { printf("FAIL: eglCreateImage error 0x%x\n", eglGetError()); return 1; }
     printf("eglCreateImage(EGL_METAL_TEXTURE_ANGLE): OK\n");
