@@ -721,6 +721,17 @@ Findings before starting:
   target format. Padding to RGBA is fine for GPU-only textures; CPU uploads/readbacks would need conversion.
   Decide once real packs show which formats they ask for.
 
+### Lunar Client update: black and purple screen (2026-12-16)
+- Report: after a Lunar update the whole window showed the missing texture (black/purple) once the game loaded.
+- Cause: Lunar's `bridge$allocate` and font atlas code now cast textures to the game's `BaseGpuTexture` and read its
+  `width`/`height` fields. `MetalTexture` only implemented the `GpuTexture` interface -> ClassCastException. Lunar's
+  2560x1440 UI texture then stayed the 16x16 missing texture, drawn over the whole screen, with a failed upload
+  ("Dest texture (16x16) is not large enough") every frame.
+- Fix: `MetalTexture`, `MetalTextureView` and `MetalBuffer` extend `BaseGpuTexture`, `BaseGpuTextureView` and
+  `BaseGpuBuffer`, like the GL and Vulkan backends. The frontend's own draw validation also casts buffers to
+  `BaseGpuBuffer`, so that was a hidden crash too.
+- Dev run with the self-test: all OK. Lunar itself: user report, looks good (performance maybe lower, being checked). 0.2.0 (released) has the bug.
+
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
 - Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth sampled as a texture and with

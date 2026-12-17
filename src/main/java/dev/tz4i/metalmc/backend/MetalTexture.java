@@ -2,34 +2,25 @@ package dev.tz4i.metalmc.backend;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.backend.common.BaseGpuTexture;
 
 import dev.tz4i.metalmc.MetalNative;
 
 import org.jspecify.annotations.Nullable;
 
-/** An MTLTexture (private storage; filled with GPU copies). */
-final class MetalTexture implements GpuTexture {
-	private final String label;
-	private final @GpuTexture.Usage int usage;
-	private final GpuFormat format;
-	private final int width;
-	private final int height;
-	private final int depthOrLayers;
-	private final int mipLevels;
+/**
+ * An MTLTexture (private storage; filled with GPU copies). Extends the game's base class like the GL and Vulkan
+ * textures do: other code casts to it and reads its size fields (Lunar Client does).
+ */
+final class MetalTexture extends BaseGpuTexture {
 	private long handle;
 
 	MetalTexture(long backend, @Nullable String label, @GpuTexture.Usage int usage, GpuFormat format, int width, int height,
 			int depthOrLayers, int mipLevels) {
-		this.label = label == null ? "" : label;
-		this.usage = usage;
-		this.format = format;
-		this.width = width;
-		this.height = height;
-		this.depthOrLayers = depthOrLayers;
-		this.mipLevels = mipLevels;
+		super(usage, label == null ? "" : label, format, width, height, depthOrLayers, mipLevels);
 		this.handle = MetalNative.nativeTextureNew(backend, label, format.name(), usage, width, height, depthOrLayers, mipLevels);
 		if (handle == 0) {
-			throw new IllegalArgumentException("Could not create Metal texture '" + this.label + "' (" + format + ", " + width + "x" + height
+			throw new IllegalArgumentException("Could not create Metal texture '" + getLabel() + "' (" + format + ", " + width + "x" + height
 					+ ")");
 		}
 	}
@@ -40,37 +31,12 @@ final class MetalTexture implements GpuTexture {
 
 	@Override
 	public int getWidth(int mipLevel) {
-		return Math.max(1, width >> mipLevel);
+		return Math.max(1, super.getWidth(mipLevel));
 	}
 
 	@Override
 	public int getHeight(int mipLevel) {
-		return Math.max(1, height >> mipLevel);
-	}
-
-	@Override
-	public int getDepthOrLayers() {
-		return depthOrLayers;
-	}
-
-	@Override
-	public int getMipLevels() {
-		return mipLevels;
-	}
-
-	@Override
-	public GpuFormat getFormat() {
-		return format;
-	}
-
-	@Override
-	public @GpuTexture.Usage int usage() {
-		return usage;
-	}
-
-	@Override
-	public String getLabel() {
-		return label;
+		return Math.max(1, super.getHeight(mipLevel));
 	}
 
 	@Override

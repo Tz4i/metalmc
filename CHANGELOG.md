@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1 for Minecraft 26.3 (not released yet)
+- Fixes the black and purple screen in Lunar Client after its December 2026 update
+
 ## 0.2.0 for Minecraft 26.3 (2026-12-10)
 First version for Minecraft 26.3, rewritten as a full Metal graphics backend for the game's new renderer:
 the world, GUI and menus all render with Metal, with no OpenGL hand-off.
