@@ -73,6 +73,11 @@ public final class Hologram {
 	public static void register() {
 		KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, "main"));
 		key = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.metalmc.hologram", InputConstants.Type.KEYBOARD, InputConstants.KEY_H, category));
+		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, "hologram"), Hologram::extract);
+	}
+
+	/** Not in register(): the key is registered before the Metal device exists. */
+	private static void readDeviceInfo() {
 		String info = MetalMC.deviceInfo();
 		Matcher name = Pattern.compile("name=\"([^\"]*)\"").matcher(info);
 		if (name.find()) {
@@ -83,7 +88,6 @@ public final class Hologram {
 			deviceFamily = family.group(1);
 		}
 		metal3 = info.contains("metal3=yes");
-		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, "hologram"), Hologram::extract);
 	}
 
 	private static void extract(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
@@ -248,6 +252,9 @@ public final class Hologram {
 		boolean metal = backend.startsWith("Metal");
 		String sodium = FabricLoader.getInstance().getModContainer("sodium")
 				.map(c -> "SODIUM " + c.getMetadata().getVersion().getFriendlyString().replaceAll("\\+.*", "")).orElse("NO SODIUM");
+		if (deviceName.equals("?")) {
+			readDeviceInfo();
+		}
 		ringText[0] = "METALMC " + version.toUpperCase() + SEPARATOR + deviceName.toUpperCase() + SEPARATOR + "FAMILY "
 				+ deviceFamily.toUpperCase() + (metal3 ? SEPARATOR + "METAL 3" : "") + SEPARATOR + "BACKEND: " + backend.toUpperCase()
 				+ SEPARATOR + sodium.toUpperCase();

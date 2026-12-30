@@ -731,6 +731,27 @@ Findings before starting:
   `BaseGpuBuffer`, like the GL and Vulkan backends. The frontend's own draw validation also casts buffers to
   `BaseGpuBuffer`, so that was a hidden crash too.
 - Dev run with the self-test: all OK. Lunar itself: user report, looks good (performance maybe lower, being checked). 0.2.0 (released) has the bug.
+- Performance question (user: "might be down" in Lunar, no numbers yet):
+  - Lunar's log: its new UI "renders on the GPU" with OpenGL but "renders on the CPU" with Metal (2560x1440). In the
+    broken session it uploaded the whole view about 30 times a second.
+  - The self-test now times that upload on our side: median 1.0 ms, p95 1.2-1.3 ms, so about 3% of the render thread
+    at 30 a second. Each one gets a new 14.7 MB staging buffer (over the 2 MiB pool limit); reusing them could only
+    save part of that 1 ms, so not done.
+  - World test (Lunar, hologram, 2560x1440, RD 32, taiga): 144 FPS, frame 6.95 ms, GPU 6.22 ms, drawable wait 2.46 ms.
+    The display is 144 Hz, VSync is off and max FPS is 260, so macOS is probably pacing the drawables. Likely reason,
+    not proven: the Alcove notch overlay sits on top of the game, so macOS has to composite it. Test: quit Alcove.
+  - Not comparable with the older 330-355 FPS (RD 12). Open: FPS without the overlay, Metal vs OpenGL at the same spot.
+- Hologram said "FAMILY ?" with no chip name: it read the device info before the Metal device was created. Now read
+  when the text is built.
+
+### New laptop (2026-12-29): Apple M6, macOS 27.4
+- Setup: Xcode/clang were there; Java was not. `brew install openjdk@25` (keg-only, no password) and
+  `JAVA_HOME=/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home` for ./gradlew. Fresh run/ folder.
+- Builds and runs on Metal first try: `Metal device: name="Apple M6", family=Apple9, metal3=yes`.
+- Hologram fix verified: shows APPLE M6 / FAMILY APPLE9 (was "FAMILY ?").
+- First look (windowed, new world, Sodium, Improved Transparency off, not the FPS method): 339 FPS, frame 2.79 ms,
+  6 Metal passes, 19 pipelines, 76 draws, 1933 multi-draw entries per frame.
+- The family check in metalmc.m stops at Apple9; the M6 may support a newer family (label only).
 
 ## Next step
 - mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.

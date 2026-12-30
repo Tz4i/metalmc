@@ -3,6 +3,7 @@ package dev.tz4i.metalmc.debug;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +35,7 @@ import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.joml.Vector4fc;
 import org.jspecify.annotations.Nullable;
+import org.lwjgl.system.MemoryUtil;
 
 import dev.tz4i.metalmc.MetalMC;
 
@@ -188,7 +190,38 @@ public final class SelfTest {
 		}
 		runCase(device, "8 x RGBA16_FLOAT (64 B/pixel)", "selftest/all8", wide16, false);
 		runCase(device, "8 x RGBA32_FLOAT (128 B/pixel)", "selftest/all8", wide32, false);
+		timeUploads(device);
 		MetalMC.LOGGER.info("[selftest] multi-target mixed pass: {}", ok ? "ALL OK" : "FAILED (see lines above)");
+	}
+
+	/**
+	 * Render thread time of full-screen RGBA8 uploads, one per submit: what an overlay drawn on the CPU costs each
+	 * update (Lunar Client's UI does this on any backend that isn't OpenGL).
+	 */
+	private static void timeUploads(GpuDevice device) {
+		int width = 2560;
+		int height = 1440;
+		int count = 120;
+		ByteBuffer pixels = MemoryUtil.memCalloc(width * height * 4);
+		long[] nanos = new long[count];
+		try (GpuTexture texture = device.createTexture("metalmc selftest upload", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
+				GpuFormat.RGBA8_UNORM, width, height, 1, 1)) {
+			CommandEncoder encoder = device.createCommandEncoder();
+			for (int i = 0; i < count; i++) {
+				long start = System.nanoTime();
+				encoder.writeToTexture(texture, pixels, 0, 0, 0, 0, width, height);
+				nanos[i] = System.nanoTime() - start;
+				GpuFence fence = encoder.createFence();
+				encoder.submit();
+				fence.awaitCompletion(TimeUnit.SECONDS.toNanos(5));
+				fence.close();
+			}
+		} finally {
+			MemoryUtil.memFree(pixels);
+		}
+		Arrays.sort(nanos);
+		MetalMC.LOGGER.info(String.format("[selftest] upload %dx%d RGBA8: median %.2f ms, p95 %.2f ms", width, height, nanos[count / 2] / 1e6,
+				nanos[count * 95 / 100] / 1e6));
 	}
 
 	/** Returns true when every target matched. `strict`: a target that wasn't drawn counts as a failure. */
