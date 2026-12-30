@@ -27,7 +27,39 @@
 | Dependencies | Sodium (`sodium`) required, Fabric API (`fabric-api`) required |
 | Changelog | "First release." plus the Performance list from the description below |
 
-## Version 0.2.0 (26.3)
+## Version 0.2.1 (26.3), the first 26.3 version on Modrinth
+0.2.0 was only released on GitHub, so this changelog includes everything from 0.2.0.
+
+| Field | Value |
+|---|---|
+| File | `metalmc-0.2.1.jar` (same file as the GitHub release v0.2.1) |
+| Version number | 0.2.1 |
+| Version title | MetalMC 0.2.1 for 26.3 |
+| Channel | Alpha |
+| Loaders | Fabric |
+| Game versions | 26.3 |
+| Dependencies | Fabric API (`fabric-api`) required, Sodium (`sodium`) optional |
+| Changelog | see below |
+
+Changelog 0.2.1:
+```
+First version for Minecraft 26.3, rewritten as a full Metal graphics backend for the game's new renderer:
+the world, GUI and menus all render with Metal, with no OpenGL hand-off.
+- Works with Sodium 0.9 (tested with 0.9.4 and 0.9.2) or without it
+- Improved Transparency, glowing outlines, clouds, weather, particles, Nether/End all render
+- With Sodium at 2560x1440 on an M4: about 2x the FPS of OpenGL (173 -> 330-355), and 71 -> 93 FPS with
+  Improved Transparency; steadier frame times
+- Hold H for the debug hologram with live backend stats
+- If Metal can't start, the game falls back to OpenGL by itself
+- Turns itself off when Iris is installed (Iris needs OpenGL)
+- Needs macOS 14+ and Java 25
+
+Fixed since 0.2.0 (GitHub only):
+- Black and purple screen in Lunar Client after its December 2026 update
+- The debug hologram shows the chip name and GPU family again
+```
+
+## Version 0.2.0 (26.3), GitHub only (not uploaded to Modrinth)
 | Field | Value |
 |---|---|
 | File | `metalmc-0.2.0.jar` (build from branch `mc26.3`) |

@@ -3,7 +3,7 @@
 This page shows where the project stands now. The dated log of what was tried and found is `docs/NOTES.md`;
 how the backend works is `docs/ARCHITECTURE.md`; released versions are in `CHANGELOG.md`.
 
-Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last release: `v0.2.0` (26.3, GitHub; Modrinth upload pending)
+Last updated: 2026-12-29 · version in `gradle.properties`: `0.2.1` · last release: `v0.2.1` (26.3, GitHub; Modrinth upload pending)
 
 ## Milestones
 | | Milestone | Status | Details |
@@ -34,6 +34,8 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last rele
 | Backend failure: `-Dmetalmc.testFailBackend=true` -> OpenGL | verified (log) |
 | Lunar Client 26.3, Iris turned off (Lunar's Sodium 0.9.2, Ixeris, Lunar's own code) | verified, user report: runs very well |
 | Lunar Client 26.3, Iris on: MetalMC stays off, the game starts | verified, user report: hologram shows Metal off |
+| Lunar Client after its December 2026 update (0.2.0 showed a black and purple screen) | fixed in 0.2.1, user report: looks good |
+| Apple M6 (dev run, Sodium) | verified 2026-12-29 |
 | Modrinth app | not tested (install blocked by a DNS problem on the test Mac) |
 | Prism / official launcher | not tested |
 
@@ -55,7 +57,11 @@ Last updated: 2026-12-10 · version in `gradle.properties`: `0.2.0` · last rele
 - Timestamp queries and debug groups do nothing.
 - Each multi-draw entry is one JNI call (a native loop would be faster).
 
-## 0.2.0 release checklist
+## 0.2.1 release checklist
+- [x] CHANGELOG, `docs/modrinth.md` (first 26.3 version on Modrinth, full changelog), tag `v0.2.1`, GitHub release
+- [ ] Upload `metalmc-0.2.1.jar` to Modrinth (game version 26.3, Alpha); 0.2.0 is skipped there
+
+## 0.2.0 release checklist (done except the Modrinth upload, replaced by 0.2.1)
 - [x] Lunar with Iris on: game starts, hologram shows `METAL IS OFF · IRIS IS INSTALLED (NEEDS OPENGL)`
 - [ ] Optional: one run in a plain launcher (Modrinth app or Prism) with Sodium 0.9.4 from Modrinth
 - [x] Review `README.md` and `docs/modrinth.md`

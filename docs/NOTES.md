@@ -754,7 +754,7 @@ Findings before starting:
 - The family check in metalmc.m stops at Apple9; the M6 may support a newer family (label only).
 
 ## Next step
-- mc26.3: upload 0.2.0 to Modrinth (docs/modrinth.md). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
+- mc26.3: 0.2.1 released on GitHub 2026-12-29; upload it to Modrinth (docs/modrinth.md, 0.2.0 skipped there). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
 - Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth sampled as a texture and with
   comparison samplers (shadow maps) next; the self-test can cover it.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
