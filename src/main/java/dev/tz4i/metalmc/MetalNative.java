@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 27;
+	public static final int ABI_VERSION = 28;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -143,6 +143,11 @@ public final class MetalNative {
 	public static native boolean nativePassSetPipeline(long encoder, long pipeline);
 
 	public static native void nativePassSetBuffer(long encoder, int index, long buffer, long offset);
+
+	/** Sampler-table pipelines: texture bound directly, sampler written into the table (buffer 15) at tableIndex. */
+
+	public static native void nativePassSetTableTexture(long encoder, int textureIndex, int tableIndex, int tableSize, long texture, long sampler);
+
 
 	public static native void nativePassSetTexture(long encoder, int textureIndex, int samplerIndex, long textureView, long sampler);
 

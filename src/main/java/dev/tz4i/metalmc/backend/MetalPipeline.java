@@ -33,6 +33,23 @@ final class MetalPipeline implements BackendRenderPipeline {
 		this.handle = handle;
 	}
 
+	/** Development: `-Dmetalmc.dumpMsl=<part of a pipeline name>` writes matching translations to run/metalmc-msl/. */
+	private static final String DUMP_MSL = System.getProperty("metalmc.dumpMsl");
+
+	private static void dumpMsl(String pipeline, ShaderType type, String source) {
+		if (DUMP_MSL == null || !pipeline.contains(DUMP_MSL)) {
+			return;
+		}
+		try {
+			java.nio.file.Path dir = java.nio.file.Path.of("metalmc-msl");
+			java.nio.file.Files.createDirectories(dir);
+			String file = pipeline.replaceAll("[^A-Za-z0-9_.-]", "_") + "." + type.name().toLowerCase() + ".metal";
+			java.nio.file.Files.writeString(dir.resolve(file), source);
+		} catch (java.io.IOException e) {
+			MetalMC.LOGGER.warn("Could not write MSL dump for {}", pipeline, e);
+		}
+	}
+
 	static MetalPipeline create(long backend, BackendRenderPipeline.CreateInfo info) {
 		try {
 			MslTranslator.Slots slots = MslTranslator.Slots.assign(info.uniforms());
@@ -40,6 +57,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 			MslTranslator.Result fragment = null;
 			for (BackendRenderPipeline.CreateInfo.Shader shader : info.shaders()) {
 				MslTranslator.Result result = MslTranslator.translate(shader, info.uniforms(), slots);
+				dumpMsl(info.name(), shader.module().type(), result.source());
 				if (shader.module().type() == ShaderType.VERTEX) {
 					vertex = result;
 				} else {

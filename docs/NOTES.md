@@ -823,11 +823,24 @@ Findings before starting:
   culled and the slot kept the old icon's depth and colour. Fix: the partial clear sets cull none, fill and no
   depth bias. User: icons right.
 
+### Shader packs phase 0: more than 16 samplers (2026-12-29)
+- Metal: 16 sampler slots per stage, 128 texture slots. Only samplers needed a way out. Design (advisor): not
+  SPIRV-Cross argument buffers (would move textures too and give per-stage layouts), but a sampler table: the
+  entry point's `sampler X [[sampler(m)]]` params become locals read from `constant MMCSamplerTable& [[buffer(15)]]`
+  (`array<sampler, n>`), filled with `gpuResourceID`s via setBytes at bind time (whole table each bind; the
+  frontend re-sends every uniform after setPipeline). Only for pipelines with more than 16 samplers.
+- Samplers: `supportArgumentBuffers = YES`, cached natively by settings and never freed (a raw ID doesn't keep the
+  state alive). ABI 28.
+- Self-test case 6: 19 samplers REPEAT/CLAMP in an irregular pattern on a 2x1 texture at u = 1.25, result as
+  bits (845, 26), plus a comparison sampler at 17: OK, also with `MTL_DEBUG_LAYER=1`. All cases also OK with
+  `-Dmetalmc.forceSamplerTable=true` (179 pipelines through the table); user checked the game that way: right.
+- Dev flags: `-Dmetalmc.forceSamplerTable=true`, `-Dmetalmc.dumpMsl=<part of pipeline name>`.
+
 ## Next step
 - mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
   clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).
-- Shader packs on Metal: phase 0 left: more than 16 samplers (argument buffers), buffer copies of RGB textures.
-  Depth textures, comparison samplers, RGB formats and the Iris notice are done.
+- Shader packs on Metal: phase 0 is done except buffer copies of RGB textures (wait until a pack needs them).
+  Next: phase 1, trying a real pack (see docs/plans/shader-packs.md).
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

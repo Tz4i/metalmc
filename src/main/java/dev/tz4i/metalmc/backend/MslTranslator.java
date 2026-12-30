@@ -1,7 +1,10 @@
 package dev.tz4i.metalmc.backend;
 
 import java.nio.IntBuffer;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
@@ -23,6 +26,9 @@ import org.lwjgl.util.spvc.SpvcMslResourceBinding;
  * doesn't run into the push constants, the vertex buffers or Metal's per-stage limits:
  * - uniform buffer -> [[buffer(n)]], n = 0, 1, ... skipping PUSH_CONSTANTS_INDEX, below VERTEX_BUFFER_BASE
  * - texel buffer -> [[texture(n)]]; combined image sampler -> [[texture(n)]] + [[sampler(m)]] (m < MAX_SAMPLERS)
+ * - more than MAX_SAMPLERS samplers (or -Dmetalmc.forceSamplerTable=true): a "sampler table". Textures stay in
+ *   their slots; the samplers become entries of an array<sampler, n> at [[buffer(SAMPLER_TABLE_INDEX)]], filled with
+ *   gpuResourceIDs at draw time (useSamplerTable rewrites SPIRV-Cross's entry point; uniform buffers skip that slot)
  * - push constants -> [[buffer(PUSH_CONSTANTS_INDEX)]]
  * - vertex buffer slot s -> [[buffer(VERTEX_BUFFER_BASE + s)]] (vertex descriptor, see the native side)
  *
@@ -33,7 +39,11 @@ import org.lwjgl.util.spvc.SpvcMslResourceBinding;
 final class MslTranslator {
 	static final int PUSH_CONSTANTS_INDEX = 14;
 	static final int VERTEX_BUFFER_BASE = 16;
+	static final int SAMPLER_TABLE_INDEX = 15;
 	static final int MAX_SAMPLERS = 16;   // Metal's sampler argument table per stage
+	static final int MAX_TABLE_SAMPLERS = 512;   // 4 KiB of IDs: setBytes' limit (MMC_MAX_TABLE_SAMPLERS)
+	static final int MAX_TEXTURES = 128;   // Metal's texture argument table per stage on Apple GPUs
+	private static final boolean FORCE_SAMPLER_TABLE = Boolean.getBoolean("metalmc.forceSamplerTable");   // development
 	private static final int MSL_VERSION = 3_00_00;   // MSL 3.0 (spvc_msl_make_version)
 
 	private MslTranslator() {
@@ -43,9 +53,17 @@ final class MslTranslator {
 	}
 
 	/** Metal slot of each uniform (by uniform index) for its resource kind; -1 where the kind doesn't apply. */
-	record Slots(int[] buffer, int[] texture, int[] sampler) {
+	record Slots(int[] buffer, int[] texture, int[] sampler, boolean samplerTable, int samplerCount) {
 		static Slots assign(List<BindGroupLayout.UniformDescription> uniforms) throws Exception {
 			int n = uniforms.size();
+			int samplers = 0;
+			for (BindGroupLayout.UniformDescription uniform : uniforms) {
+				if (uniform.type() == com.mojang.renderpearl.api.pipeline.UniformType.COMBINED_IMAGE_SAMPLER) {
+					samplers++;
+				}
+			}
+			boolean table = samplers > MAX_SAMPLERS || (FORCE_SAMPLER_TABLE && samplers > 0);
+			int samplerLimit = table ? MAX_TABLE_SAMPLERS : MAX_SAMPLERS;
 			int[] buffer = new int[n];
 			int[] texture = new int[n];
 			int[] sampler = new int[n];
@@ -60,6 +78,9 @@ final class MslTranslator {
 						if (nextBuffer == PUSH_CONSTANTS_INDEX) {
 							nextBuffer++;
 						}
+						if (table && nextBuffer == SAMPLER_TABLE_INDEX) {
+							nextBuffer++;
+						}
 						if (nextBuffer >= VERTEX_BUFFER_BASE) {
 							throw new Exception("too many uniform buffers (" + uniform.name() + "): Metal slots 0-" + (VERTEX_BUFFER_BASE - 1)
 									+ " are used up");
@@ -68,15 +89,18 @@ final class MslTranslator {
 					}
 					case TEXEL_BUFFER -> texture[i] = nextTexture++;
 					case COMBINED_IMAGE_SAMPLER -> {
-						if (nextSampler >= MAX_SAMPLERS) {
-							throw new Exception("too many samplers (" + uniform.name() + "): Metal allows " + MAX_SAMPLERS + " per stage");
+						if (nextSampler >= samplerLimit) {
+							throw new Exception("too many samplers (" + uniform.name() + "): at most " + samplerLimit);
 						}
 						texture[i] = nextTexture++;
 						sampler[i] = nextSampler++;
 					}
 				}
 			}
-			return new Slots(buffer, texture, sampler);
+			if (nextTexture > MAX_TEXTURES) {
+				throw new Exception("too many textures (" + nextTexture + "): Metal allows " + MAX_TEXTURES + " per stage");
+			}
+			return new Slots(buffer, texture, sampler, table, nextSampler);
 		}
 
 		/** e.g. "Projection=b0 Sampler0=t0/s0 CloudFaces=t1", for the log. */
@@ -92,6 +116,9 @@ final class MslTranslator {
 						sb.append("/s").append(sampler[i]);
 					}
 				}
+			}
+			if (samplerTable) {
+				sb.append(" (sampler table of ").append(samplerCount).append(" at b").append(SAMPLER_TABLE_INDEX).append(')');
 			}
 			return sb.toString();
 		}
@@ -139,12 +166,87 @@ final class MslTranslator {
 			check(Spvc.spvc_compiler_compile(compiler, out), context, "compile");
 			String source = MemoryUtil.memUTF8(out.get(0));
 			String entry = Spvc.spvc_compiler_get_cleansed_entry_point_name(compiler, shader.entryPoint(), executionModel);
+			if (slots.samplerTable()) {
+				source = useSamplerTable(source, entry, slots.samplerCount());
+			}
 			return new Result(source, entry);
 		} finally {
 			if (context != 0) {
 				Spvc.spvc_context_destroy(context);
 			}
 		}
+	}
+
+	private static final Pattern SAMPLER_PARAM = Pattern.compile("sampler (\\w+) \\[\\[sampler\\((\\d+)\\)\\]\\]");
+
+	/**
+	 * Rewrites SPIRV-Cross's entry point so its samplers come from the sampler table: each `sampler X [[sampler(n)]]`
+	 * parameter is removed and becomes a local `sampler X = mmcSamplers.s[n];` (helper functions still get X by
+	 * name). Throws if a sampler slot is left, so the pipeline is refused rather than drawn wrong.
+	 */
+	static String useSamplerTable(String msl, String entry, int size) throws Exception {
+		Matcher head = Pattern.compile("(?m)^(vertex|fragment) [^\\n(]* " + Pattern.quote(entry) + "\\(").matcher(msl);
+		if (!head.find()) {
+			throw new Exception("sampler table: entry point " + entry + " not found in the MSL");
+		}
+		int open = head.end() - 1;
+		int close = -1;
+		int depth = 0;
+		for (int i = open; i < msl.length() && close < 0; i++) {
+			char c = msl.charAt(i);
+			if (c == '(') {
+				depth++;
+			} else if (c == ')' && --depth == 0) {
+				close = i;
+			}
+		}
+		int brace = close < 0 ? -1 : msl.indexOf('{', close);
+		if (brace < 0) {
+			throw new Exception("sampler table: could not parse the entry point of " + entry);
+		}
+		List<String> kept = new ArrayList<>();
+		StringBuilder locals = new StringBuilder();
+		for (String param : splitParams(msl.substring(open + 1, close))) {
+			Matcher m = SAMPLER_PARAM.matcher(param);
+			if (m.matches()) {
+				locals.append("    sampler ").append(m.group(1)).append(" = mmcSamplers.s[").append(m.group(2)).append("];\n");
+			} else {
+				kept.add(param);
+			}
+		}
+		String result = msl;
+		if (!locals.isEmpty()) {   // a stage without samplers stays as it is
+			kept.add("constant MMCSamplerTable& mmcSamplers [[buffer(" + SAMPLER_TABLE_INDEX + ")]]");
+			result = msl.substring(0, head.start()) + "struct MMCSamplerTable\n{\n    array<sampler, " + size + "> s;\n};\n\n"
+					+ msl.substring(head.start(), open + 1) + String.join(", ", kept) + msl.substring(close, brace + 1) + "\n" + locals
+					+ msl.substring(brace + 1);
+		}
+		if (result.contains("[[sampler(")) {
+			throw new Exception("sampler table: a sampler slot is left in " + entry + " (sampler arrays aren't supported)");
+		}
+		return result;
+	}
+
+	/** Splits a parameter list at top-level commas (attributes like [[sampler(0)]] and templates contain none). */
+	private static List<String> splitParams(String params) {
+		List<String> out = new ArrayList<>();
+		int depth = 0;
+		int start = 0;
+		for (int i = 0; i < params.length(); i++) {
+			char c = params.charAt(i);
+			if (c == '(' || c == '[' || c == '<') {
+				depth++;
+			} else if (c == ')' || c == ']' || c == '>') {
+				depth--;
+			} else if (c == ',' && depth == 0) {
+				out.add(params.substring(start, i).trim());
+				start = i + 1;
+			}
+		}
+		if (!params.isBlank()) {
+			out.add(params.substring(start).trim());
+		}
+		return out;
 	}
 
 	private static void check(int result, long context, String step) throws Exception {

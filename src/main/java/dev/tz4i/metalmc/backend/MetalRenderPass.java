@@ -81,7 +81,10 @@ final class MetalRenderPass implements RenderPassBackend {
 				MetalNative.nativePassSetBuffer(encoder, slots.buffer()[index], ((MetalBuffer) slice.buffer()).handle(), slice.offset());
 			}
 		} else if (value instanceof TextureViewAndSampler pair) {
-			if (slots.texture()[index] >= 0 && slots.sampler()[index] >= 0) {
+			if (slots.samplerTable() && slots.texture()[index] >= 0 && slots.sampler()[index] >= 0) {
+				MetalNative.nativePassSetTableTexture(encoder, slots.texture()[index], slots.sampler()[index], slots.samplerCount(),
+						((MetalTextureView) pair.view()).handle(), ((MetalSampler) pair.sampler()).handle());
+			} else if (slots.texture()[index] >= 0 && slots.sampler()[index] >= 0) {
 				MetalNative.nativePassSetTexture(encoder, slots.texture()[index], slots.sampler()[index], ((MetalTextureView) pair.view()).handle(),
 						((MetalSampler) pair.sampler()).handle());
 			}

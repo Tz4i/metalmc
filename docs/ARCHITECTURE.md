@@ -44,16 +44,25 @@ after `setPipeline`, so the table always matches):
 
 | Resource | Metal slot |
 |---|---|
-| uniform buffer | `[[buffer(n)]]`, n = 0, 1, ... skipping 14, at most 15 |
-| sampled texture | `[[texture(n)]]` + `[[sampler(m)]]` (m < 16: Metal's per-stage limit, counted over the whole pipeline because both stages share the table) |
+| uniform buffer | `[[buffer(n)]]`, n = 0, 1, ... skipping 14 (and 15 with a sampler table), up to 15 |
+| sampled texture | `[[texture(n)]]` (n < 128) + `[[sampler(m)]]` (m < 16: Metal's per-stage limit, counted over the whole pipeline because both stages share the table) |
+| more than 16 samplers | textures as above; samplers from a sampler table at `[[buffer(15)]]` (see below) |
 | texel buffer (clouds) | `[[texture(n)]]` (a texture view over the buffer, made per bind) |
 | push constants | `[[buffer(14)]]` |
 | vertex buffer slot s | `[[buffer(16 + s)]]` |
 
-A pipeline that needs more buffer or sampler slots fails to build with a clear log line (draws skipped). Sampler
-slots are fixed when the shader is compiled but sampler objects only arrive at draw time, so samplers can't be
-shared per setting here: going past 16 needs argument buffers (open). In dev (or with `-Dmetalmc.stats=true`)
-each pipeline's slot table is logged once, e.g. `Projection=b0 Sampler0=t0/s0`.
+A pipeline that needs more buffer or texture slots fails to build with a clear log line (draws skipped).
+
+**Sampler table.** Metal has 16 sampler slots per stage but 128 texture slots, and sampler slots are fixed when
+the shader is compiled while sampler objects only arrive at draw time. So a pipeline with more than 16 samplers
+gets a sampler table: `MslTranslator.useSamplerTable` rewrites SPIRV-Cross's entry point, replacing each
+`sampler X [[sampler(m)]]` parameter with `constant MMCSamplerTable& mmcSamplers [[buffer(15)]]` and a local
+`sampler X = mmcSamplers.s[m];` (`struct MMCSamplerTable { array<sampler, n> s; }`). At bind time the texture goes
+to its slot as usual and the sampler's `gpuResourceID` goes into the encoder's table, which is sent whole with
+setBytes (up to 512 samplers). Sampler states are made with `supportArgumentBuffers` and cached by their settings,
+never freed, because the table holds only raw IDs. Pipelines with 16 or fewer samplers (all of vanilla) are
+unchanged. `-Dmetalmc.forceSamplerTable=true` uses the table for every pipeline with a sampler (dev check).
+In dev (or with `-Dmetalmc.stats=true`) each pipeline's slot table is logged once, e.g. `Projection=b0 Sampler0=t0/s0`.
 
 Options: MSL 3.0, macOS, native texture buffers, and `FLIP_VERTEX_Y` on vertex shaders. Pipeline state objects
 are built per attachment-format combination on first use and cached in the native pipeline. A pipeline that
@@ -113,6 +122,8 @@ because of these flags; reporting draw indirect without multi-draw indirect made
 | `-Dmetalmc.enabled=false` | Metal off (same as `enabled=false` in the config) |
 | `-Dmetalmc.testFailBackend=true` | Backend creation fails: tests the fallback to OpenGL |
 | `-Dmetalmc.testIris=true` | Acts as if Iris were installed: Metal stays off, the one-time notice shows (reset with `irisNoticeShown` in the config) |
+| `-Dmetalmc.forceSamplerTable=true` | Every pipeline with a sampler uses the sampler table (checks that path with the game's own shaders) |
+| `-Dmetalmc.dumpMsl=<text>` | Writes the translated MSL of pipelines whose name contains the text to `run/metalmc-msl/` |
 | `-Dmetalmc.stats=true` | `[stats]` log line every 5 s (always on in dev runs) |
 | `-Dmetalmc.trace=true` | With stats: logs one frame's Metal passes and blits |
 | `./gradlew runClient -PnoSodium` | Dev run without Sodium |

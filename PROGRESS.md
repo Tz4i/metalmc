@@ -83,8 +83,9 @@ Vulkan path that already hands over SPIR-V, so packs can reach Metal through SPI
 with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
 0. **Groundwork in MetalMC (small):**
    - ~~Own Metal slot counter per resource kind~~ done 2026-12-12 (`MslTranslator.Slots`, checked in game with
-     and without Sodium). Still open: more than 16 samplers (needs argument buffers; sharing per sampler
-     setting isn't possible because sampler slots are fixed at compile time).
+     and without Sodium). ~~More than 16 samplers~~ done 2026-12-29: a sampler table
+     (`array<sampler, n>` of gpuResourceIDs at buffer 15) for pipelines that need it. Self-test case 6 (20 samplers
+     incl. a comparison sampler) and the whole game with `-Dmetalmc.forceSamplerTable=true`, right on the M6.
    - ~~Multi-target passes and float render targets~~ checked 2026-12-12 (no code change needed; dev self-test
      `./gradlew runClient -PselfTest`, `debug/SelfTest`): 8 targets with mixed formats, per-target blend and
      write mask, load vs clear, an unused slot, and 8 x RGBA32_FLOAT (128 B/pixel) all right on the M4. Older

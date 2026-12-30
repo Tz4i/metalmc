@@ -61,6 +61,9 @@ static void logOnce(NSString *key, NSString *message) {
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *clearPipelines;
 @property(nonatomic, strong) id<MTLDepthStencilState> clearDepthState;   // always pass, write
 @property(nonatomic, strong) id<MTLDepthStencilState> noDepthState;      // always pass, no write (Metal rejects nil)
+// Sampler states by settings, never freed: a sampler table (see nativePassSetTableTexture) holds only raw IDs, so
+// the state must outlive every command buffer that might use it. There are only a few distinct settings.
+@property(nonatomic, strong) NSMutableDictionary<NSString *, id<MTLSamplerState>> *samplerCache;
 @end
 
 @implementation MMCBackend
@@ -281,7 +284,18 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
                                                                           jfloat maxLod, jint compareOp) {
     @autoreleasepool {
         MMCBackend *backend = FROM_JAVA(MMCBackend *, backendPtr);
+        NSString *key = [NSString stringWithFormat:@"%d %d %d %d %d %a %d", addressU, addressV, minFilter, magFilter, anisotropy, maxLod, compareOp];
+        @synchronized(backend) {
+            if (!backend.samplerCache) {
+                backend.samplerCache = [NSMutableDictionary dictionary];
+            }
+            id<MTLSamplerState> cached = backend.samplerCache[key];
+            if (cached) {
+                return retainToJava(cached);
+            }
+        }
         MTLSamplerDescriptor *desc = [MTLSamplerDescriptor new];
+        desc.supportArgumentBuffers = YES;   // its gpuResourceID can go into a sampler table
         desc.sAddressMode = addressU == 0 ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
         desc.tAddressMode = addressV == 0 ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
         desc.rAddressMode = MTLSamplerAddressModeClampToEdge;
@@ -295,13 +309,23 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
         if (compareOp >= 0) {
             desc.compareFunction = compareFor(compareOp);   // the default (Never) would make sample_compare always 0
         }
-        return retainToJava([backend.device newSamplerStateWithDescriptor:desc]);
+        id<MTLSamplerState> state = [backend.device newSamplerStateWithDescriptor:desc];
+        if (!state) {
+            return 0;
+        }
+        @synchronized(backend) {
+            backend.samplerCache[key] = state;
+        }
+        return retainToJava(state);
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Command encoder: one command buffer per submit; at most one blit or render encoder open at a time
 // ---------------------------------------------------------------------------------------------------------------
+
+#define MMC_SAMPLER_TABLE_INDEX 15
+#define MMC_MAX_TABLE_SAMPLERS 512   // 4 KiB: setBytes' limit
 
 @interface MMCEncoder : NSObject {
 @public
@@ -314,6 +338,7 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
     MTLIndexType indexType;
     NSUInteger indexSize;
     BOOL fan;   // TRIANGLE_FAN pipeline: Metal has no fans, draws go through MMCBackend.fanIndices
+    uint64_t samplerTable[MMC_MAX_TABLE_SAMPLERS];   // gpuResourceIDs for pipelines with a sampler table
 }
 @property(nonatomic, strong) MMCBackend *backend;
 @property(nonatomic, strong) id<MTLCommandBuffer> commandBuffer;
@@ -1205,6 +1230,26 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetTexture(JN
     [encoder.render setFragmentTexture:texture atIndex:(NSUInteger)textureIndex];
     [encoder.render setVertexSamplerState:sampler atIndex:(NSUInteger)samplerIndex];
     [encoder.render setFragmentSamplerState:sampler atIndex:(NSUInteger)samplerIndex];
+}
+
+// Pipelines with more than 16 samplers (MslTranslator.Slots.samplerTable): the texture is bound directly, the
+// sampler goes into a table of gpuResourceIDs at buffer MMC_SAMPLER_TABLE_INDEX, which the shader indexes. The whole
+// table is sent again each time (setBytes copies it); the frontend rebinds every uniform after setPipeline.
+JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetTableTexture(JNIEnv *env, jclass cls, jlong encoderPtr,
+                                                                                  jint textureIndex, jint tableIndex, jint tableSize,
+                                                                                  jlong texturePtr, jlong samplerPtr) {
+    MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+    if (tableIndex < 0 || tableIndex >= tableSize || tableSize > MMC_MAX_TABLE_SAMPLERS) {
+        return;
+    }
+    id<MTLTexture> texture = FROM_JAVA(id<MTLTexture>, texturePtr);
+    id<MTLSamplerState> sampler = FROM_JAVA(id<MTLSamplerState>, samplerPtr);
+    [encoder.render setVertexTexture:texture atIndex:(NSUInteger)textureIndex];
+    [encoder.render setFragmentTexture:texture atIndex:(NSUInteger)textureIndex];
+    encoder->samplerTable[tableIndex] = sampler.gpuResourceID._impl;
+    NSUInteger length = (NSUInteger)tableSize * sizeof(uint64_t);
+    [encoder.render setVertexBytes:encoder->samplerTable length:length atIndex:MMC_SAMPLER_TABLE_INDEX];
+    [encoder.render setFragmentBytes:encoder->samplerTable length:length atIndex:MMC_SAMPLER_TABLE_INDEX];
 }
 
 // Texel buffer (e.g. the clouds' CloudFaces): a texture over the buffer's bytes. Made per bind; cheap, and Metal

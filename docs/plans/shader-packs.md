@@ -85,7 +85,7 @@ Planning only. Nothing in the repo was changed. Read from: Tz4i/metalmc branch m
 ## Main risks
 
 - **Iris's backend interface is two months old** (Vulkan work started in October 2026) and may change with each release, including 26.4 (Iris 1.12.4 supports 26.4).
-- **Metal limits:** 16 samplers and 31 buffer slots per stage, no geometry shaders. Some popular packs use geometry shaders for voxel lighting.
+- **Metal limits:** 16 sampler slots (MetalMC uses a sampler table past that, done 2026-12-29) and 31 buffer slots per stage, no geometry shaders. Some popular packs use geometry shaders for voxel lighting.
 - **ReShader is an early alpha** from one developer, built for Vulkan. Phase 1 is a test, not something to ship on.
 - **Performance:** packs draw the scene several times (shadow pass). Multi-draw batching is done (2026-12-29); it measured only about 1% in vanilla because the GPU, not call overhead, is the limit, so pack performance will mostly be a GPU question.
 - **Minecraft 26.4** makes Vulkan the default (snapshot news, not yet released), so many Mac players will try Iris on Vulkan anyway. metalmc's value then is speed over MoltenVK, which phase 1 and 2 should measure.

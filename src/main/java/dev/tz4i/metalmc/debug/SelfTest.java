@@ -67,6 +67,9 @@ import dev.tz4i.metalmc.backend.MetalExtensions;
  * 5. 3-component formats (RGB16_FLOAT, RGB32_FLOAT, RGB8_UNORM; Metal stores them as RGBA): rendered into and
  *    uploaded with writeToTexture, then sampled; alpha must read 1. A read-back of such a texture must be refused
  *    (logged), not overrun the buffer.
+ * 6. More than 16 samplers (Metal only, sampler table): 19 samplers, each REPEAT or CLAMP in an irregular pattern,
+ *    read a 2x1 texture at u = 1.25 (REPEAT gives texel 0, CLAMP texel 1); the pattern comes back as bits. Sampler
+ *    17 is a comparison sampler. A wrong table entry flips a bit or the comparison.
  */
 public final class SelfTest {
 	private static final int SIZE = 4;
@@ -178,6 +181,28 @@ public final class SelfTest {
 			}
 			""";
 
+	/** Case 6: CLAMP (true) or REPEAT per sampler; index 17 is the comparison sampler. Entries 16-19 differ from 0-3. */
+	private static final boolean[] MANY_CLAMP = { true, false, true, true, false, false, true, false, true, true, false, true, false, true, true,
+			false, false, false, false, false };
+	private static final int MANY_SHADOW = 17;
+	private static final String FRAGMENT_MANY = manySamplersShader();
+
+	private static String manySamplersShader() {
+		StringBuilder sb = new StringBuilder("#version 330\n#extension GL_ARB_separate_shader_objects : require\n");
+		for (int i = 0; i < MANY_CLAMP.length; i++) {
+			sb.append(i == MANY_SHADOW ? "uniform sampler2DShadow S" : "uniform sampler2D S").append(i).append(";\n");
+		}
+		sb.append("layout(location = 0) out vec4 o0;\nvoid main() {\n    float r = 0.0;\n    float g = 0.0;\n");
+		for (int i = 0; i < MANY_CLAMP.length; i++) {
+			if (i != MANY_SHADOW) {
+				sb.append("    ").append(i < 10 ? "r" : "g").append(" += texture(S").append(i).append(", vec2(1.25, 0.5)).r * ")
+						.append((float) (1 << (i % 10))).append(";\n");
+			}
+		}
+		sb.append("    o0 = vec4(r, g, texture(S").append(MANY_SHADOW).append(", vec3(0.5, 0.5, 0.25)), 1.0);\n}\n");
+		return sb.toString();
+	}
+
 	private static Identifier id(String path) {
 		return Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, path);
 	}
@@ -193,6 +218,7 @@ public final class SelfTest {
 				case "selftest/all8" -> FRAGMENT_ALL8;
 				case "selftest/depth_read" -> FRAGMENT_DEPTH_READ;
 				case "selftest/shadow" -> FRAGMENT_SHADOW;
+				case "selftest/many_samplers" -> FRAGMENT_MANY;
 				case "selftest/const" -> FRAGMENT_CONST;
 				case "selftest/color_read" -> FRAGMENT_COLOR_READ;
 				default -> null;
@@ -263,8 +289,11 @@ public final class SelfTest {
 		if (MetalExtensions.isActive()) {
 			boolean shadowOk = shadowSampling(device);
 			MetalMC.LOGGER.info("[selftest] comparison (shadow) sampling: {}", shadowOk ? "ALL OK" : "FAILED (see lines above)");
+			boolean manyOk = manySamplers(device);
+			MetalMC.LOGGER.info("[selftest] more than 16 samplers: {}", manyOk ? "ALL OK" : "FAILED (see lines above)");
 		} else {
 			MetalMC.LOGGER.info("[selftest] comparison (shadow) sampling: skipped (needs the Metal backend)");
+			MetalMC.LOGGER.info("[selftest] more than 16 samplers: skipped (needs the Metal backend)");
 		}
 	}
 
@@ -318,6 +347,62 @@ public final class SelfTest {
 			}
 		}
 		return ok;
+	}
+
+	/** Case 6: 19 samplers plus a comparison sampler in one shader (sampler table on Metal). */
+	private static boolean manySamplers(GpuDevice device) {
+		BindGroupLayout.Builder builder = BindGroupLayout.builder();
+		for (int i = 0; i < MANY_CLAMP.length; i++) {
+			builder.withUniform("S" + i, UniformType.COMBINED_IMAGE_SAMPLER);
+		}
+		BindGroupLayout layout = builder.build();
+		float r = 0;
+		float g = 0;
+		for (int i = 0; i < MANY_CLAMP.length; i++) {
+			if (i != MANY_SHADOW && MANY_CLAMP[i]) {
+				if (i < 10) {
+					r += 1 << i;
+				} else {
+					g += 1 << (i - 10);
+				}
+			}
+		}
+		int usage = GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST;
+		try (GpuTexture strip = device.createTexture("metalmc selftest 2x1", usage, GpuFormat.RGBA32_FLOAT, 2, 1, 1, 1);
+				GpuTextureView stripView = device.createTextureView(strip);
+				GpuTexture depth = device.createTexture("metalmc selftest many depth", usage | GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, SIZE,
+						SIZE, 1, 1);
+				GpuTextureView depthView = device.createTextureView(depth);
+				GpuSampler repeat = device.createSampler(AddressMode.REPEAT, AddressMode.REPEAT, FilterMode.NEAREST, FilterMode.NEAREST, 1,
+						OptionalDouble.empty());
+				GpuSampler clamp = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1,
+						OptionalDouble.empty());
+				GpuSampler compare = MetalExtensions.createComparisonSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST,
+						FilterMode.NEAREST, CompareOp.LESS_THAN_OR_EQUAL)) {
+			ByteBuffer texels = MemoryUtil.memAlloc(2 * 16).order(ByteOrder.LITTLE_ENDIAN);
+			try {
+				texels.putFloat(0).putFloat(0).putFloat(0).putFloat(1).putFloat(1).putFloat(0).putFloat(0).putFloat(1).flip();
+				List<Target> target = List.of(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, 15), new Vector4f(0, 0, 0, 0), null,
+						new float[] { r, g, 1f, 1f }, "clamp/repeat pattern as bits, comparison at 17"));
+				return runCase(device, "many samplers", "selftest/many_samplers", target, true, layout, encoder -> {
+					encoder.writeToTexture(strip, texels, 0, 0, 0, 0, 2, 1);
+					encoder.clearDepthTexture(depth, 0.375);
+				}, pass -> {
+					for (int i = 0; i < MANY_CLAMP.length; i++) {
+						if (i == MANY_SHADOW) {
+							pass.setUniform("S" + i, depthView, compare);
+						} else {
+							pass.setUniform("S" + i, stripView, MANY_CLAMP[i] ? clamp : repeat);
+						}
+					}
+				});
+			} finally {
+				MemoryUtil.memFree(texels);
+			}
+		} catch (Exception e) {
+			MetalMC.LOGGER.warn("[selftest] many samplers: FAIL ({})", e.toString());
+			return false;
+		}
 	}
 
 	/** Case 5: RGB formats rendered into, uploaded, sampled (alpha 1), and a refused read-back. */
