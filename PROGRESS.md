@@ -3,7 +3,7 @@
 This page shows where the project stands now. The dated log of what was tried and found is `docs/NOTES.md`;
 how the backend works is `docs/ARCHITECTURE.md`; released versions are in `CHANGELOG.md`.
 
-Last updated: 2026-12-29 · version in `gradle.properties`: `0.2.1` · last release: `v0.2.1` (26.3, GitHub; Modrinth upload pending)
+Last updated: 2026-12-29 · version in `gradle.properties`: `0.2.1` · last release: `v0.2.1` (26.3, GitHub; on Modrinth after moderation)
 
 ## Milestones
 | | Milestone | Status | Details |
@@ -55,11 +55,11 @@ Last updated: 2026-12-29 · version in `gradle.properties`: `0.2.1` · last rele
 - The interleaved multi-draw variants throw (the device does not report `multiDrawDirectInterleaved`, so the
   frontend should never call them).
 - Timestamp queries and debug groups do nothing.
-- Each multi-draw entry is one JNI call (a native loop would be faster).
 
 ## 0.2.1 release checklist
 - [x] CHANGELOG, `docs/modrinth.md` (first 26.3 version on Modrinth, full changelog), tag `v0.2.1`, GitHub release
-- [ ] Upload `metalmc-0.2.1.jar` to Modrinth (game version 26.3, Alpha); 0.2.0 is skipped there
+- [ ] Upload `metalmc-0.2.1.jar` to Modrinth (game version 26.3, Alpha); 0.2.0 is skipped there. Submitted
+  2026-12-29, waiting for Modrinth's moderation
 
 ## 0.2.0 release checklist (done except the Modrinth upload, replaced by 0.2.1)
 - [x] Lunar with Iris on: game starts, hologram shows `METAL IS OFF · IRIS IS INSTALLED (NEEDS OPENGL)`
@@ -74,7 +74,6 @@ Last updated: 2026-12-29 · version in `gradle.properties`: `0.2.1` · last rele
   IOSurface frameworks for them). The 26.3 backend only needs `backend.m` and `metalmc.m`.
 
 ## Later
-- Native multi-draw batching (one JNI call per multi-draw)
 - Fold the Improved Transparency clear-only passes into the pass that first uses each target
 - Indexed TRIANGLE_FAN, timestamp queries
 

@@ -20,6 +20,8 @@ public final class MetalStats {
 	static long fenceWaitNanos;
 	static long acquireNanos;
 	static long presentNanos;
+	/** Render-thread time inside multiDrawIndexed. */
+	static long multiDrawNanos;
 	static int submits;
 	static int draws;
 	static int multiDrawEntries;
@@ -63,7 +65,8 @@ public final class MetalStats {
 					"[stats] %.0f FPS, frame %.2f ms, GPU %.2f ms, %d render encoders: submit wait %.2f ms, fence wait %.2f ms, drawable wait %.2f ms"
 							+ " | per frame: %d passes, %d pipelines, %d uniforms, %d draws, %d multi-draw entries",
 					s.fps(), s.frameMs(), s.gpuMs(), s.renderEncoders(), submitWaitNanos / 1e6 / n, s.fenceWaitMs(), s.drawableWaitMs(), s.passes(),
-					s.pipelines(), s.uniforms(), s.draws(), s.multiDrawEntries()));
+					s.pipelines(), s.uniforms(), s.draws(), s.multiDrawEntries())
+					+ String.format(" | multi-draw %.3f ms/frame", multiDrawNanos / 1e6 / n));
 			if (TRACE) {
 				String trace = MetalNative.nativeTraceTake();   // also arms the trace of the next frame
 				if (trace != null) {
@@ -73,7 +76,7 @@ public final class MetalStats {
 		}
 		frames = 0;
 		windowStart = now;
-		submitWaitNanos = fenceWaitNanos = acquireNanos = presentNanos = 0;
+		submitWaitNanos = fenceWaitNanos = acquireNanos = presentNanos = multiDrawNanos = 0;
 		submits = draws = multiDrawEntries = pipelines = uniforms = passes = 0;
 	}
 }

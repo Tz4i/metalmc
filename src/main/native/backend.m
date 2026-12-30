@@ -1261,9 +1261,8 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassDrawIndexed(J
                              baseInstance:(NSUInteger)firstInstance];
 }
 
-JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassDraw(JNIEnv *env, jclass cls, jlong encoderPtr, jint vertexCount,
-                                                                       jint instanceCount, jint firstVertex, jint firstInstance) {
-    MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+// One non-indexed draw (TRIANGLE_FAN through the shared fan index buffer).
+static void drawNonIndexed(MMCEncoder *encoder, jint vertexCount, jint instanceCount, jint firstVertex, jint firstInstance) {
     if (!encoder.pipelineReady || vertexCount <= 0) {
         return;
     }
@@ -1299,6 +1298,58 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassDraw(JNIEnv *
                        vertexCount:(NSUInteger)vertexCount
                      instanceCount:(NSUInteger)MAX(instanceCount, 1)
                       baseInstance:(NSUInteger)firstInstance];
+}
+
+
+JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassDraw(JNIEnv *env, jclass cls, jlong encoderPtr, jint vertexCount,
+                                                                       jint instanceCount, jint firstVertex, jint firstInstance) {
+    drawNonIndexed(FROM_JAVA(MMCEncoder *, encoderPtr), vertexCount, instanceCount, firstVertex, firstInstance);
+}
+
+// GL-style multi-draw in one JNI call: drawCount entries read straight from Java's direct buffers.
+// firstIndexByteOffsets: pointer-sized (8-byte) byte offsets into the index buffer; indexCounts, baseVertices: int32.
+JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassMultiDrawIndexed(JNIEnv *env, jclass cls, jlong encoderPtr,
+                                                                                   jlong firstIndexByteOffsets, jlong indexCounts,
+                                                                                   jlong baseVertices, jint drawCount) {
+    MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+    if (!encoder.pipelineReady || !encoder.indexBuffer || drawCount <= 0) {
+        return;
+    }
+    if (encoder->fan) {
+        logOnce(@"indexed-fan", @"indexed TRIANGLE_FAN draws are not supported yet (skipped)");
+        return;
+    }
+    id<MTLRenderCommandEncoder> render = encoder.render;
+    id<MTLBuffer> indexBuffer = encoder.indexBuffer;
+    MTLPrimitiveType primitive = encoder->primitive;
+    MTLIndexType indexType = encoder->indexType;
+    const int64_t *offsets = (const int64_t *)(intptr_t)firstIndexByteOffsets;
+    const int32_t *counts = (const int32_t *)(intptr_t)indexCounts;
+    const int32_t *bases = (const int32_t *)(intptr_t)baseVertices;
+    for (jint i = 0; i < drawCount; i++) {
+        if (counts[i] <= 0) {
+            continue;
+        }
+        [render drawIndexedPrimitives:primitive
+                           indexCount:(NSUInteger)counts[i]
+                            indexType:indexType
+                          indexBuffer:indexBuffer
+                    indexBufferOffset:(NSUInteger)offsets[i]
+                        instanceCount:1
+                           baseVertex:bases[i]
+                         baseInstance:0];
+    }
+}
+
+// Non-indexed multi-draw in one JNI call (int32 first vertices and vertex counts).
+JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassMultiDraw(JNIEnv *env, jclass cls, jlong encoderPtr, jlong firstVertices,
+                                                                            jlong vertexCounts, jint drawCount) {
+    MMCEncoder *encoder = FROM_JAVA(MMCEncoder *, encoderPtr);
+    const int32_t *firsts = (const int32_t *)(intptr_t)firstVertices;
+    const int32_t *counts = (const int32_t *)(intptr_t)vertexCounts;
+    for (jint i = 0; i < drawCount; i++) {
+        drawNonIndexed(encoder, counts[i], 1, firsts[i], 0);
+    }
 }
 
 // drawCount indirect draws, 20-byte records (Metal's argument layout equals renderpearl's).

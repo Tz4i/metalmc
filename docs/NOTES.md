@@ -753,8 +753,24 @@ Findings before starting:
   6 Metal passes, 19 pipelines, 76 draws, 1933 multi-draw entries per frame.
 - The family check in metalmc.m stops at Apple9; the M6 may support a newer family (label only).
 
+### Multi-draw batching (2026-12-29), Apple M6
+- `nativePassMultiDrawIndexed` / `nativePassMultiDraw` (ABI 26): one JNI call per multi-draw, reading Java's
+  direct buffers by address; the per-entry loop stays as the fallback (heap buffers, short buffers).
+  Non-indexed draws share `drawNonIndexed` (fans included).
+- A/B in one run: `-Dmetalmc.abMultiDraw=true` alternates per-entry and batched every logged window; `[stats]`
+  now ends with `multi-draw X ms/frame (path)`. Visual check: no flicker or holes while switching (user).
+- Result (in world, ~2000 entries/frame, ~400 FPS): per entry 0.092 ms/frame, batched 0.062 ms/frame. Only two
+  in-world windows, but the bound is clear: all multi-draw work is under 0.1 ms of a 2.5 ms frame, so batching saves
+  about 0.03 ms (~1%). My 0.2-0.5 ms estimate was ~5x too high: a JNI call costs ~15 ns here, and most of the
+  remaining time is Metal's own draw encoding.
+- Where the frame goes instead: fence wait 1.1-1.2 ms (the CPU waits for the GPU; GPU time 3.8 ms over overlapping
+  frames). At this FPS the GPU side is the limit, not call overhead.
+- Kept the batched path (correct, slightly faster); removed the A/B switch afterwards. The multi-draw timing stays
+  in the dev `[stats]` line. Ships with the next release, not on its own.
+
 ## Next step
-- mc26.3: 0.2.1 released on GitHub 2026-12-29; upload it to Modrinth (docs/modrinth.md, 0.2.0 skipped there). Then 26.6 leftovers: native multi-draw batching, folding the OIT clear passes.
+- mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
+  clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).
 - Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth sampled as a texture and with
   comparison samplers (shadow maps) next; the self-test can cover it.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then

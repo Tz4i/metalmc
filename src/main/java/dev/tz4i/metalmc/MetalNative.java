@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 25;
+	public static final int ABI_VERSION = 26;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -161,6 +161,15 @@ public final class MetalNative {
 			int firstInstance);
 
 	public static native void nativePassDraw(long encoder, int vertexCount, int instanceCount, int firstVertex, int firstInstance);
+
+	/**
+	 * GL-style multi-draw in one call. Arguments are native addresses of direct buffers holding drawCount entries:
+	 * pointer-sized byte offsets into the index buffer, int32 index counts, int32 base vertices.
+	 */
+	public static native void nativePassMultiDrawIndexed(long encoder, long firstIndexByteOffsets, long indexCounts, long baseVertices, int drawCount);
+
+	/** Non-indexed multi-draw in one call: addresses of int32 first vertices and int32 vertex counts. */
+	public static native void nativePassMultiDraw(long encoder, long firstVertices, long vertexCounts, int drawCount);
 
 	public static native void nativePassDrawIndirect(long encoder, boolean indexed, long buffer, long offset, int drawCount);
 

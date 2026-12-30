@@ -1,5 +1,8 @@
 # Changelog
 
+## Next version (not released yet)
+- Multi-draws are sent to Metal in one call each instead of one call per entry (small speed-up, about 1%)
+
 ## 0.2.1 for Minecraft 26.3 (2026-12-29)
 - Fixes the black and purple screen in Lunar Client after its December 2026 update
 - The debug hologram shows the chip name and GPU family again (it said "FAMILY ?")

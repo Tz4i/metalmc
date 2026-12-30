@@ -136,11 +136,19 @@ final class MetalRenderPass implements RenderPassBackend {
 		}
 		MetalStats.draws++;
 		MetalStats.multiDrawEntries += drawCount;
+		long start = System.nanoTime();
 		// GL-style: byte offsets into the index buffer.
-		for (int i = 0; i < drawCount; i++) {
-			MetalNative.nativePassDrawIndexed(encoder, indexCounts.get(indexCounts.position() + i), 1,
-					firstIndexOffsets.get(firstIndexOffsets.position() + i), vertexOffsets.get(vertexOffsets.position() + i), 0);
+		if (indexCounts.isDirect() && vertexOffsets.isDirect() && firstIndexOffsets.remaining() >= drawCount
+				&& indexCounts.remaining() >= drawCount && vertexOffsets.remaining() >= drawCount) {
+			MetalNative.nativePassMultiDrawIndexed(encoder, MemoryUtil.memAddress(firstIndexOffsets), MemoryUtil.memAddress(indexCounts),
+					MemoryUtil.memAddress(vertexOffsets), drawCount);
+		} else {
+			for (int i = 0; i < drawCount; i++) {
+				MetalNative.nativePassDrawIndexed(encoder, indexCounts.get(indexCounts.position() + i), 1,
+						firstIndexOffsets.get(firstIndexOffsets.position() + i), vertexOffsets.get(vertexOffsets.position() + i), 0);
+			}
 		}
+		MetalStats.multiDrawNanos += System.nanoTime() - start;
 	}
 
 	@Override
@@ -168,6 +176,11 @@ final class MetalRenderPass implements RenderPassBackend {
 	@Override
 	public void multiDraw(IntBuffer firstVertices, IntBuffer vertexCounts, int drawCount) {
 		if (!drawable) {
+			return;
+		}
+		if (firstVertices.isDirect() && vertexCounts.isDirect() && firstVertices.remaining() >= drawCount
+				&& vertexCounts.remaining() >= drawCount) {
+			MetalNative.nativePassMultiDraw(encoder, MemoryUtil.memAddress(firstVertices), MemoryUtil.memAddress(vertexCounts), drawCount);
 			return;
 		}
 		for (int i = 0; i < drawCount; i++) {
