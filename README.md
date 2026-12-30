@@ -49,7 +49,7 @@ OpenGL and keeps that setting. To use Metal again, set Graphics API back to **De
 | H (hold) | debug hologram: the MetalMC icon with live stats (backend, chip, frame and GPU time, draw counts) circling it |
 
 ## Compatibility
-- **Iris:** when Iris is installed, MetalMC turns itself off (Iris needs OpenGL). Lunar Client includes Iris; turn it off in Lunar's mod list to use Metal.
+- **Iris:** when Iris is installed, MetalMC turns itself off (Iris needs OpenGL) and says so once at the title screen. Lunar Client includes Iris; turn it off in Lunar's mod list to use Metal.
 - Mods that call OpenGL directly will not work while Metal is active. Mods that draw through Minecraft's
   renderer work.
 

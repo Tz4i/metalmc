@@ -101,6 +101,7 @@ because of these flags; reporting draw indirect without multi-draw indirect made
 |---|---|
 | `-Dmetalmc.enabled=false` | Metal off (same as `enabled=false` in the config) |
 | `-Dmetalmc.testFailBackend=true` | Backend creation fails: tests the fallback to OpenGL |
+| `-Dmetalmc.testIris=true` | Acts as if Iris were installed: Metal stays off, the one-time notice shows (reset with `irisNoticeShown` in the config) |
 | `-Dmetalmc.stats=true` | `[stats]` log line every 5 s (always on in dev runs) |
 | `-Dmetalmc.trace=true` | With stats: logs one frame's Metal passes and blits |
 | `./gradlew runClient -PnoSodium` | Dev run without Sodium |

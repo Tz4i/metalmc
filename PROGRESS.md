@@ -94,7 +94,8 @@ with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
    - ~~Comparison samplers (shadow maps)~~ done 2026-12-29: renderpearl's createSampler has no compare option, so
      `MetalExtensions.createComparisonSampler(..., CompareOp)` makes them (native compareFunction, ABI 27). Self-test
      case 4: sampler2DShadow on all four depth formats, nearest and linear, right on the M6.
-   - Better message when Iris is installed.
+   - ~~Better message when Iris is installed~~ done 2026-12-29: a toast at the title screen, once ever
+     (`irisNoticeShown` in config/metalmc.properties), plus clearer log and hologram text.
 1. **Test ReShader (days):** Pumice, then BSL and Complementary Reimagined. Fix MetalMC gaps, compare FPS with
    Vulkan.
 2. **Iris on Metal (weeks to months):** ask the Iris team for an extension point first; prototype with a mixin

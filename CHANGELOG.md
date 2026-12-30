@@ -2,6 +2,7 @@
 
 ## Next version (not released yet)
 - Multi-draws are sent to Metal in one call each instead of one call per entry (small speed-up, about 1%)
+- When Iris is installed, a one-time notice at the title screen explains that Metal is off and how to turn it back on
 
 ## 0.2.1 for Minecraft 26.3 (2026-12-29)
 - Fixes the black and purple screen in Lunar Client after its December 2026 update

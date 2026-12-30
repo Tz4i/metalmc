@@ -790,11 +790,19 @@ Findings before starting:
   compare function (Never gives 0, 0), so the compare really applies.
 - Not covered yet: real PCF across depth edges (the test texture is one depth value), cube shadow maps.
 
+### Clearer notice when Iris is installed (2026-12-29)
+- Iris/Oculus installed: a SystemToast at the title screen ("MetalMC: Metal is off" / "<mod> (shader packs) needs
+  OpenGL, so the game runs on OpenGL. Remove <mod> to use Metal."), 12 s, shown once ever: `irisNoticeShown=true`
+  is written to config/metalmc.properties (`MetalMcConfig.set` keeps the other keys). Log and hologram text say
+  the same. Text in the lang file. Lunar players with Iris see it once.
+- Test hook `-Dmetalmc.testIris=true` acts as if Iris were installed (dev runs have none). User: toast and hologram
+  look good. The first try showed the toast while the title screen was still fading in; it was seen on the rerun.
+
 ## Next step
 - mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
   clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).
-- Shader packs on Metal: phase 0 left: more than 16 samplers (argument buffers), 3-component formats, a better
-  message when Iris is installed. Depth textures and comparison samplers are done.
+- Shader packs on Metal: phase 0 left: 3-component formats (RGB16F etc., refused now), more than 16 samplers
+  (argument buffers). Depth textures, comparison samplers and the Iris notice are done.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

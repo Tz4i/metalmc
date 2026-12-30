@@ -1,4 +1,6 @@
 {
 	"key.category.metalmc.main": "MetalMC",
-	"key.metalmc.hologram": "Debug hologram (hold)"
+	"key.metalmc.hologram": "Debug hologram (hold)",
+	"metalmc.notice.off.title": "MetalMC: Metal is off",
+	"metalmc.notice.off.shader_mod": "%1$s (shader packs) needs OpenGL, so the game runs on OpenGL. Remove %1$s to use Metal."
 }

@@ -44,9 +44,16 @@ public class MetalMC implements ClientModInitializer {
 			return;
 		}
 		for (String mod : OPENGL_ONLY_MODS) {
-			if (FabricLoader.getInstance().isModLoaded(mod)) {
-				LOGGER.warn("{} is installed and needs OpenGL; MetalMC stays off (remove {} to use Metal)", mod, mod);
-				offReason = mod.toUpperCase() + " IS INSTALLED (NEEDS OPENGL)";
+			// -Dmetalmc.testIris=true: act as if Iris were installed (dev runs have no Iris).
+			boolean installed = FabricLoader.getInstance().isModLoaded(mod) || (mod.equals("iris") && Boolean.getBoolean("metalmc.testIris"));
+			if (installed) {
+				String name = mod.equals("iris") ? "Iris" : "Oculus";
+				LOGGER.warn("Metal is OFF: {} (shader packs) is installed and needs OpenGL, so the game runs on OpenGL. "
+						+ "Remove {} to use Metal. Shader packs on Metal are planned.", name, name);
+				offReason = name.toUpperCase() + " IS INSTALLED (SHADER PACKS NEED OPENGL)" + " \u00b7 REMOVE " + name.toUpperCase() + " TO USE METAL";
+				if (!config.irisNoticeShown) {
+					dev.tz4i.metalmc.hud.OffNotice.showOnce(name);
+				}
 				return;
 			}
 		}
