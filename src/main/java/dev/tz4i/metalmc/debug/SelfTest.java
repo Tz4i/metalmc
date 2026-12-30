@@ -6,7 +6,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -16,6 +18,7 @@ import com.mojang.renderpearl.api.commands.GpuFence;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
@@ -23,6 +26,10 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
+import com.mojang.renderpearl.api.pipeline.UniformType;
+import com.mojang.renderpearl.api.textures.AddressMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -49,6 +56,9 @@ import dev.tz4i.metalmc.MetalMC;
  *    of cleared, and an unused slot (6) in the middle.
  * 2. Size limit probes: 8 x RGBA16_FLOAT (64 bytes per pixel) and 8 x RGBA32_FLOAT (128 bytes per pixel). These
  *    may be over the GPU's per-pixel limit: the expected result is "rendered" or a logged failure, never a crash.
+ * 3. Depth read as a plain texture (shadow maps, depth-based effects): a depth texture of each depth format is cleared
+ *    to 0.375, then sampled in a second pass with texture() (nearest sampler) and texelFetch() into an RGBA32_FLOAT
+ *    target. Vanilla never samples a real depth texture, so this is the only check of that path.
  */
 public final class SelfTest {
 	private static final int SIZE = 4;
@@ -119,6 +129,17 @@ public final class SelfTest {
 			}
 			""";
 
+	private static final String FRAGMENT_DEPTH_READ = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			uniform sampler2D DepthTex;
+			layout(location = 0) out vec4 o0;
+			void main() {
+			    vec2 uv = gl_FragCoord.xy / vec2(textureSize(DepthTex, 0));
+			    o0 = vec4(texture(DepthTex, uv).r, texelFetch(DepthTex, ivec2(gl_FragCoord.xy), 0).r, 0.0, 1.0);
+			}
+			""";
+
 	private static Identifier id(String path) {
 		return Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, path);
 	}
@@ -132,6 +153,7 @@ public final class SelfTest {
 			return switch (shader.getPath()) {
 				case "selftest/mixed" -> FRAGMENT_MIXED;
 				case "selftest/all8" -> FRAGMENT_ALL8;
+				case "selftest/depth_read" -> FRAGMENT_DEPTH_READ;
 				default -> null;
 			};
 		}
@@ -190,8 +212,33 @@ public final class SelfTest {
 		}
 		runCase(device, "8 x RGBA16_FLOAT (64 B/pixel)", "selftest/all8", wide16, false);
 		runCase(device, "8 x RGBA32_FLOAT (128 B/pixel)", "selftest/all8", wide32, false);
+		boolean depthOk = depthSampling(device);
 		timeUploads(device);
 		MetalMC.LOGGER.info("[selftest] multi-target mixed pass: {}", ok ? "ALL OK" : "FAILED (see lines above)");
+		MetalMC.LOGGER.info("[selftest] depth sampled as a texture: {}", depthOk ? "ALL OK" : "FAILED (see lines above)");
+	}
+
+	/** Case 3: each depth format cleared to 0.375, then read back through texture() and texelFetch(). */
+	private static boolean depthSampling(GpuDevice device) {
+		final float depth = 0.375f;
+		BindGroupLayout layout = BindGroupLayout.builder().withUniform("DepthTex", UniformType.COMBINED_IMAGE_SAMPLER).build();
+		boolean ok = true;
+		for (GpuFormat format : List.of(GpuFormat.D32_FLOAT, GpuFormat.D32_FLOAT_S8_UINT, GpuFormat.D24_UNORM_S8_UINT, GpuFormat.D16_UNORM)) {
+			try (GpuTexture texture = device.createTexture("metalmc selftest depth " + format,
+					GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, format, SIZE, SIZE, 1, 1);
+					GpuTextureView view = device.createTextureView(texture);
+					GpuSampler sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST,
+							FilterMode.NEAREST, 1, OptionalDouble.empty())) {
+				List<Target> target = List.of(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, 15),
+						new Vector4f(0, 0, 0, 0), null, new float[] { depth, depth, 0f, 1f }, "texture() and texelFetch() of " + format));
+				ok &= runCase(device, "depth read " + format, "selftest/depth_read", target, true, layout,
+						encoder -> encoder.clearDepthTexture(texture, depth), pass -> pass.setUniform("DepthTex", view, sampler));
+			} catch (Exception e) {
+				MetalMC.LOGGER.warn("[selftest] depth read {}: FAIL ({})", format, e.toString());
+				ok = false;
+			}
+		}
+		return ok;
 	}
 
 	/**
@@ -224,14 +271,26 @@ public final class SelfTest {
 				nanos[count * 95 / 100] / 1e6));
 	}
 
-	/** Returns true when every target matched. `strict`: a target that wasn't drawn counts as a failure. */
 	private static boolean runCase(GpuDevice device, String name, String fragment, List<Target> targets, boolean strict) {
+		return runCase(device, name, fragment, targets, strict, null, null, null);
+	}
+
+	/**
+	 * Returns true when every target matched. `strict`: a target that wasn't drawn counts as a failure. Optional:
+	 * `layout` (the pipeline's uniforms), `prepare` (recorded on the same encoder before the pass), `bind` (sets the
+	 * uniforms after the pipeline).
+	 */
+	private static boolean runCase(GpuDevice device, String name, String fragment, List<Target> targets, boolean strict,
+			@Nullable BindGroupLayout layout, @Nullable Consumer<CommandEncoder> prepare, @Nullable Consumer<RenderPass> bind) {
 		RenderPipeline.Builder builder = RenderPipeline.builder()
 				.withLocation(id("pipeline/selftest_" + fragment.substring(fragment.indexOf('/') + 1)))
 				.withVertexShader(id("selftest/quad"))
 				.withFragmentShader(id(fragment))
 				.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 				.withCull(false);
+		if (layout != null) {
+			builder.withBindGroupLayout(layout);
+		}
 		for (int i = 0; i < targets.size(); i++) {
 			ColorTargetState state = targets.get(i).state();
 			if (state == null) {
@@ -278,8 +337,14 @@ public final class SelfTest {
 				}
 				pass.withColorAttachment(view, t.clear() != null ? Optional.<Vector4fc>of(t.clear()) : Optional.<Vector4fc>empty());
 			}
+			if (prepare != null) {
+				prepare.accept(encoder);
+			}
 			try (RenderPass renderPass = encoder.createRenderPass(pass.build())) {
 				renderPass.setPipeline(pipeline);
+				if (bind != null) {
+					bind.accept(renderPass);
+				}
 				renderPass.draw(3, 1, 0, 0);
 			}
 			for (int i = 0; i < targets.size(); i++) {

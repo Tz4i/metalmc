@@ -768,11 +768,22 @@ Findings before starting:
 - Kept the batched path (correct, slightly faster); removed the A/B switch afterwards. The multi-draw timing stays
   in the dev `[stats]` line. Ships with the next release, not on its own.
 
+### Shader packs phase 0: depth sampled as a texture (2026-12-29), Apple M6
+- Vanilla 26.3 never samples a real depth texture (`DepthBoundsSampler` in the OIT shaders is a color target), so
+  this path had never run. Self-test case 3 (`-PselfTest`): each depth format cleared to 0.375 (needs
+  USAGE_COPY_DST for the clear), then read with texture() (nearest sampler) and texelFetch() into RGBA32_FLOAT.
+  D32_FLOAT, D32_FLOAT_S8_UINT, D24_UNORM_S8_UINT (stored as D32F_S8) and D16_UNORM: all 0.375. No backend change.
+- runCase gained optional hooks: a BindGroupLayout, work recorded before the pass, and uniform binding.
+- Comparison samplers: renderpearl's createSampler(address, address, min, mag, anisotropy, maxLod) has no compare
+  option (checked with javap) and vanilla doesn't need one. nativeSamplerNew never sets compareFunction (Metal's
+  default is Never, so sample_compare would return 0 = always shadowed). Plan: a MetalMC-side factory with a
+  CompareOp (ABI bump), Metal-only self-test case with sampler2DShadow, references below/above the stored depth.
+
 ## Next step
 - mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
   clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).
-- Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth sampled as a texture and with
-  comparison samplers (shadow maps) next; the self-test can cover it.
+- Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth as a plain texture is checked;
+  comparison samplers (shadow maps) next, through a MetalMC-side factory, checked by the self-test.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

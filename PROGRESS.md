@@ -89,7 +89,11 @@ with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
      `./gradlew runClient -PselfTest`, `debug/SelfTest`): 8 targets with mixed formats, per-target blend and
      write mask, load vs clear, an unused slot, and 8 x RGBA32_FLOAT (128 B/pixel) all right on the M4. Older
      chips (M1/M2) not checked. 3-component formats (RGB8, RGB16, RGB16_FLOAT, RGB32_FLOAT) still refused.
-   - Depth sampled as a texture and with comparison samplers. Better message when Iris is installed.
+   - ~~Depth sampled as a plain texture~~ checked 2026-12-29 (no code change needed): D32_FLOAT, D32_FLOAT_S8_UINT,
+     D24_UNORM_S8_UINT and D16_UNORM read back right through texture() and texelFetch() (self-test case 3, M6).
+   - Comparison samplers (shadow maps): renderpearl's createSampler has no compare option and vanilla never uses
+     them, so they need a MetalMC-side factory for the future Iris backend. Next.
+   - Better message when Iris is installed.
 1. **Test ReShader (days):** Pumice, then BSL and Complementary Reimagined. Fix MetalMC gaps, compare FPS with
    Vulkan.
 2. **Iris on Metal (weeks to months):** ask the Iris team for an extension point first; prototype with a mixin
