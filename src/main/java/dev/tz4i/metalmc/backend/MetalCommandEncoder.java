@@ -6,6 +6,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.buffers.TransientMemory;
@@ -71,7 +72,7 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 				clears[i * 4] = c.x();
 				clears[i * 4 + 1] = c.y();
 				clears[i * 4 + 2] = c.z();
-				clears[i * 4 + 3] = c.w();
+				clears[i * 4 + 3] = MetalFormats.clearAlpha(attachment.textureView().texture().getFormat(), c.w());
 			}
 		}
 		long depthView = 0;
@@ -100,13 +101,13 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 	@Override
 	public void clearColorTexture(GpuTexture colorTexture, Vector4fc clearColor) {
 		MetalNative.nativeEncoderClear(handle, ((MetalTexture) colorTexture).handle(), clearColor.x(), clearColor.y(), clearColor.z(),
-				clearColor.w(), 0, 0, 0);
+				MetalFormats.clearAlpha(colorTexture.getFormat(), clearColor.w()), 0, 0, 0);
 	}
 
 	@Override
 	public void clearColorAndDepthTextures(GpuTexture colorTexture, Vector4fc clearColor, GpuTexture depthTexture, double clearDepth) {
 		MetalNative.nativeEncoderClear(handle, ((MetalTexture) colorTexture).handle(), clearColor.x(), clearColor.y(), clearColor.z(),
-				clearColor.w(), ((MetalTexture) depthTexture).handle(), clearDepth, 0);
+				MetalFormats.clearAlpha(colorTexture.getFormat(), clearColor.w()), ((MetalTexture) depthTexture).handle(), clearDepth, 0);
 	}
 
 	@Override
@@ -116,11 +117,11 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 				&& regionHeight >= colorTexture.getHeight(mipLevel);
 		if (!whole) {
 			MetalNative.nativeEncoderClearRegion(handle, ((MetalTexture) colorTexture).handle(), clearColor.x(), clearColor.y(), clearColor.z(),
-					clearColor.w(), ((MetalTexture) depthTexture).handle(), clearDepth, regionX, regionY, regionWidth, regionHeight, mipLevel);
+					MetalFormats.clearAlpha(colorTexture.getFormat(), clearColor.w()), ((MetalTexture) depthTexture).handle(), clearDepth, regionX, regionY, regionWidth, regionHeight, mipLevel);
 			return;
 		}
 		MetalNative.nativeEncoderClear(handle, ((MetalTexture) colorTexture).handle(), clearColor.x(), clearColor.y(), clearColor.z(),
-				clearColor.w(), ((MetalTexture) depthTexture).handle(), clearDepth, mipLevel);
+				MetalFormats.clearAlpha(colorTexture.getFormat(), clearColor.w()), ((MetalTexture) depthTexture).handle(), clearDepth, mipLevel);
 	}
 
 	@Override
@@ -152,10 +153,16 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 	@Override
 	public void writeToTexture(GpuTexture destination, ByteBuffer source, int mipLevel, int depthOrLayer, int destX, int destY, int width,
 			int height) {
-		int bytesPerRow = width * destination.getFormat().blockSize();
+		GpuFormat format = destination.getFormat();
+		int bytesPerRow = width * MetalFormats.storedBlockSize(format);
 		int length = bytesPerRow * height;
 		GpuBufferSlice staging = transientMemory.allocate(length, 16);
-		MemoryUtil.memCopy(MemoryUtil.memAddress(source), ((MetalBuffer) staging.buffer()).address() + staging.offset(), length);
+		long target = ((MetalBuffer) staging.buffer()).address() + staging.offset();
+		if (MetalFormats.isPaddedRgb(format)) {
+			MetalFormats.expand(format, MemoryUtil.memAddress(source), target, (long) width * height);
+		} else {
+			MemoryUtil.memCopy(MemoryUtil.memAddress(source), target, length);
+		}
 		MetalNative.nativeEncoderBufferToTexture(handle, ((MetalBuffer) staging.buffer()).handle(), staging.offset(), bytesPerRow,
 				((MetalTexture) destination).handle(), mipLevel, depthOrLayer, destX, destY, width, height);
 	}
@@ -163,6 +170,10 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 	@Override
 	public void copyBufferToTexture(GpuBufferSlice source, int sourceX, int sourceY, int sourceWidth, int sourceHeight,
 			GpuTexture destination, int destinationX, int destinationY, int copyWidth, int copyHeight, int mipLevel, int arrayLayer) {
+		if (MetalFormats.isPaddedRgb(destination.getFormat())) {
+			warnPaddedCopy(destination.getFormat(), "copyBufferToTexture");
+			return;
+		}
 		int pixel = destination.getFormat().blockSize();
 		long offset = source.offset() + ((long) sourceY * sourceWidth + sourceX) * pixel;
 		MetalNative.nativeEncoderBufferToTexture(handle, ((MetalBuffer) source.buffer()).handle(), offset, sourceWidth * pixel,
@@ -177,6 +188,12 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 	@Override
 	public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mipLevel, int x, int y,
 			int width, int height) {
+		if (MetalFormats.isPaddedRgb(source.getFormat())) {
+			// The GPU texture holds 4 components per pixel, the buffer is sized for 3: copying would write past it.
+			warnPaddedCopy(source.getFormat(), "copyTextureToBuffer");
+			RenderSystem.queueFencedTask(callback);
+			return;
+		}
 		MetalNative.nativeEncoderTextureToBuffer(handle, ((MetalTexture) source).handle(), mipLevel, x, y, width, height,
 				((MetalBuffer) destination).handle(), offset, width * source.getFormat().blockSize());
 		RenderSystem.queueFencedTask(callback);   // runs once the GPU has finished the copy
@@ -196,5 +213,14 @@ final class MetalCommandEncoder implements CommandEncoderBackend {
 
 	@Override
 	public void writeTimestamp(GpuQueryPool pool, int index) {
+	}
+
+	private static boolean warnedPaddedCopy;
+
+	private static void warnPaddedCopy(GpuFormat format, String what) {
+		if (!warnedPaddedCopy) {
+			warnedPaddedCopy = true;
+			MetalMC.LOGGER.warn("Metal backend: {} of a {} texture is not supported yet (stored as 4 components on Metal); skipped", what, format);
+		}
 	}
 }

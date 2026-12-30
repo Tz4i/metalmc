@@ -60,6 +60,7 @@ static void logOnce(NSString *key, NSString *message) {
 @property(nonatomic, strong) id<MTLLibrary> library;     // backend.metal
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *clearPipelines;
 @property(nonatomic, strong) id<MTLDepthStencilState> clearDepthState;   // always pass, write
+@property(nonatomic, strong) id<MTLDepthStencilState> noDepthState;      // always pass, no write (Metal rejects nil)
 @end
 
 @implementation MMCBackend
@@ -95,6 +96,8 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeBackendCreate(JN
                 dsd.depthCompareFunction = MTLCompareFunctionAlways;
                 dsd.depthWriteEnabled = YES;
                 backend.clearDepthState = [device newDepthStencilStateWithDescriptor:dsd];
+                dsd.depthWriteEnabled = NO;
+                backend.noDepthState = [device newDepthStencilStateWithDescriptor:dsd];
                 MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
                 desc.label = @"MetalMC present";
                 desc.vertexFunction = [library newFunctionWithName:@"present_vertex"];
@@ -173,6 +176,31 @@ static MTLPixelFormat pixelFormatFor(NSString *name) {
     return format ? (MTLPixelFormat)format.unsignedIntegerValue : MTLPixelFormatInvalid;
 }
 
+// Formats Metal doesn't have (3-component) are stored as their 4-component version; alpha is kept at 1 (pipelines
+// don't write it, clears and uploads set it). Only for textures and render pipelines: a texel buffer over packed RGB
+// data must stay refused (an RGBA view would read it with the wrong stride).
+static MTLPixelFormat storageFormatFor(NSString *name) {
+    MTLPixelFormat format = pixelFormatFor(name);
+    if (format != MTLPixelFormatInvalid) {
+        return format;
+    }
+    static NSDictionary<NSString *, NSNumber *> *padded;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        padded = @{
+            @"RGB8_UNORM" : @(MTLPixelFormatRGBA8Unorm), @"RGB8_SNORM" : @(MTLPixelFormatRGBA8Snorm),
+            @"RGB8_UINT" : @(MTLPixelFormatRGBA8Uint), @"RGB8_SINT" : @(MTLPixelFormatRGBA8Sint),
+            @"RGB16_UNORM" : @(MTLPixelFormatRGBA16Unorm), @"RGB16_SNORM" : @(MTLPixelFormatRGBA16Snorm),
+            @"RGB16_UINT" : @(MTLPixelFormatRGBA16Uint), @"RGB16_SINT" : @(MTLPixelFormatRGBA16Sint),
+            @"RGB16_FLOAT" : @(MTLPixelFormatRGBA16Float),
+            @"RGB32_UINT" : @(MTLPixelFormatRGBA32Uint), @"RGB32_SINT" : @(MTLPixelFormatRGBA32Sint),
+            @"RGB32_FLOAT" : @(MTLPixelFormatRGBA32Float),
+        };
+    });
+    NSNumber *n = padded[name];
+    return n ? (MTLPixelFormat)n.unsignedIntegerValue : MTLPixelFormatInvalid;
+}
+
 static BOOL hasStencil(MTLPixelFormat format) {
     return format == MTLPixelFormatDepth32Float_Stencil8 || format == MTLPixelFormatStencil8;
 }
@@ -182,7 +210,7 @@ static BOOL hasDepth(MTLPixelFormat format) {
 }
 
 // Usage bits follow GpuTexture.USAGE_*: 4 = TEXTURE_BINDING, 8 = RENDER_ATTACHMENT, 16 = CUBEMAP_COMPATIBLE.
-// Returns 0 if the format is unsupported (3-component formats) or creation failed.
+// Returns 0 if the format is unsupported or creation failed. 3-component formats are stored padded (storageFormatFor).
 JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeTextureNew(JNIEnv *env, jclass cls, jlong backendPtr, jstring label,
                                                                           jstring formatName, jint usage, jint width, jint height,
                                                                           jint depthOrLayers, jint mipLevels) {
@@ -191,7 +219,7 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeTextureNew(JNIEn
         const char *fmt = (*env)->GetStringUTFChars(env, formatName, NULL);
         NSString *name = [NSString stringWithUTF8String:fmt];
         (*env)->ReleaseStringUTFChars(env, formatName, fmt);
-        MTLPixelFormat format = pixelFormatFor(name);
+        MTLPixelFormat format = storageFormatFor(name);
         if (format == MTLPixelFormatInvalid) {
             logOnce(name, [NSString stringWithFormat:@"texture format %@ is not supported by Metal", name]);
             return 0;
@@ -1052,7 +1080,8 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePipelineCreate(
                 continue;
             }
             MTLRenderPipelineColorAttachmentDescriptor *att = desc.colorAttachments[(NSUInteger)i];
-            att.pixelFormat = pixelFormatFor(fmt);
+            att.pixelFormat = storageFormatFor(fmt);
+            BOOL paddedRgb = pixelFormatFor(fmt) == MTLPixelFormatInvalid;   // stored as RGBA: keep its alpha at 1
             const jint *t = bl + i * 8;
             att.blendingEnabled = t[0] != 0;
             att.sourceRGBBlendFactor = blendFactorFor(t[1]);
@@ -1065,7 +1094,7 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePipelineCreate(
             if (t[7] & 1) mask |= MTLColorWriteMaskRed;
             if (t[7] & 2) mask |= MTLColorWriteMaskGreen;
             if (t[7] & 4) mask |= MTLColorWriteMaskBlue;
-            if (t[7] & 8) mask |= MTLColorWriteMaskAlpha;
+            if ((t[7] & 8) && !paddedRgb) mask |= MTLColorWriteMaskAlpha;
             att.writeMask = mask;
         }
         (*env)->ReleaseIntArrayElements(env, blend, bl, JNI_ABORT);
@@ -1140,7 +1169,7 @@ JNIEXPORT jboolean JNICALL Java_dev_tz4i_metalmc_MetalNative_nativePassSetPipeli
         if (encoder->passDepthFormat != MTLPixelFormatInvalid && pipeline.depthState) {
             [enc setDepthStencilState:pipeline.depthState];
         } else {
-            [enc setDepthStencilState:nil];
+            [enc setDepthStencilState:encoder.backend.noDepthState];   // no depth test, no write
         }
         [enc setCullMode:pipeline.cull];
         [enc setFrontFacingWinding:MTLWindingClockwise];   // like renderpearl's Vulkan backend

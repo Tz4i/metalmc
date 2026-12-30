@@ -88,7 +88,10 @@ with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
    - ~~Multi-target passes and float render targets~~ checked 2026-12-12 (no code change needed; dev self-test
      `./gradlew runClient -PselfTest`, `debug/SelfTest`): 8 targets with mixed formats, per-target blend and
      write mask, load vs clear, an unused slot, and 8 x RGBA32_FLOAT (128 B/pixel) all right on the M4. Older
-     chips (M1/M2) not checked. 3-component formats (RGB8, RGB16, RGB16_FLOAT, RGB32_FLOAT) still refused.
+     chips (M1/M2) not checked.
+   - ~~3-component formats~~ done 2026-12-29: RGB8/16/32 textures are stored as RGBA with alpha 1 (render, clear,
+     upload). Self-test case 5 on the M6, also with `MTL_DEBUG_LAYER=1`. Still open: buffer copies to and from
+     them (skipped with a warning).
    - ~~Depth sampled as a plain texture~~ checked 2026-12-29 (no code change needed): D32_FLOAT, D32_FLOAT_S8_UINT,
      D24_UNORM_S8_UINT and D16_UNORM read back right through texture() and texelFetch() (self-test case 3, M6).
    - ~~Comparison samplers (shadow maps)~~ done 2026-12-29: renderpearl's createSampler has no compare option, so

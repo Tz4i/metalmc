@@ -64,6 +64,9 @@ import dev.tz4i.metalmc.backend.MetalExtensions;
  * 4. Comparison (shadow) sampling, Metal only: the same depth textures read with sampler2DShadow through
  *    MetalExtensions.createComparisonSampler (LESS_THAN_OR_EQUAL) with references 0.25 and 0.5 against the stored
  *    0.375: expected 1 and 0, with nearest and with linear filtering.
+ * 5. 3-component formats (RGB16_FLOAT, RGB32_FLOAT, RGB8_UNORM; Metal stores them as RGBA): rendered into and
+ *    uploaded with writeToTexture, then sampled; alpha must read 1. A read-back of such a texture must be refused
+ *    (logged), not overrun the buffer.
  */
 public final class SelfTest {
 	private static final int SIZE = 4;
@@ -156,6 +159,25 @@ public final class SelfTest {
 			}
 			""";
 
+	private static final String FRAGMENT_CONST = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			layout(location = 0) out vec4 o0;
+			void main() {
+			    o0 = vec4(0.25, 0.5, 0.75, 0.125);
+			}
+			""";
+
+	private static final String FRAGMENT_COLOR_READ = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			uniform sampler2D ColorTex;
+			layout(location = 0) out vec4 o0;
+			void main() {
+			    o0 = texelFetch(ColorTex, ivec2(gl_FragCoord.xy), 0);
+			}
+			""";
+
 	private static Identifier id(String path) {
 		return Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, path);
 	}
@@ -171,6 +193,8 @@ public final class SelfTest {
 				case "selftest/all8" -> FRAGMENT_ALL8;
 				case "selftest/depth_read" -> FRAGMENT_DEPTH_READ;
 				case "selftest/shadow" -> FRAGMENT_SHADOW;
+				case "selftest/const" -> FRAGMENT_CONST;
+				case "selftest/color_read" -> FRAGMENT_COLOR_READ;
 				default -> null;
 			};
 		}
@@ -230,9 +254,12 @@ public final class SelfTest {
 		runCase(device, "8 x RGBA16_FLOAT (64 B/pixel)", "selftest/all8", wide16, false);
 		runCase(device, "8 x RGBA32_FLOAT (128 B/pixel)", "selftest/all8", wide32, false);
 		boolean depthOk = depthSampling(device);
+		boolean rgbActive = MetalExtensions.isActive();   // the game's OpenGL backend refuses RGB textures by design
+		boolean rgbOk = !rgbActive || rgbFormats(device);
 		timeUploads(device);
 		MetalMC.LOGGER.info("[selftest] multi-target mixed pass: {}", ok ? "ALL OK" : "FAILED (see lines above)");
 		MetalMC.LOGGER.info("[selftest] depth sampled as a texture: {}", depthOk ? "ALL OK" : "FAILED (see lines above)");
+		MetalMC.LOGGER.info("[selftest] 3-component formats: {}", !rgbActive ? "skipped (OpenGL refuses them)" : rgbOk ? "ALL OK" : "FAILED (see lines above)");
 		if (MetalExtensions.isActive()) {
 			boolean shadowOk = shadowSampling(device);
 			MetalMC.LOGGER.info("[selftest] comparison (shadow) sampling: {}", shadowOk ? "ALL OK" : "FAILED (see lines above)");
@@ -288,6 +315,83 @@ public final class SelfTest {
 			} catch (Exception e) {
 				MetalMC.LOGGER.warn("[selftest] shadow {}: FAIL ({})", what, e.toString());
 				ok = false;
+			}
+		}
+		return ok;
+	}
+
+	/** Case 5: RGB formats rendered into, uploaded, sampled (alpha 1), and a refused read-back. */
+	private static boolean rgbFormats(GpuDevice device) {
+		BindGroupLayout layout = BindGroupLayout.builder().withUniform("ColorTex", UniformType.COMBINED_IMAGE_SAMPLER).build();
+		float[] want = { 0.25f, 0.5f, 0.75f, 1f };
+		boolean ok = true;
+		for (GpuFormat format : List.of(GpuFormat.RGB16_FLOAT, GpuFormat.RGB32_FLOAT, GpuFormat.RGB8_UNORM)) {
+			CompiledRenderPipeline fill;
+			try (Source source = new Source()) {
+				fill = device.compilePipeline(RenderPipeline.builder().withLocation(id("pipeline/selftest_const_" + format.name().toLowerCase()))
+						.withVertexShader(id("selftest/quad")).withFragmentShader(id("selftest/const")).withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+						.withCull(false).withColorTargetState(0, new ColorTargetState(Optional.empty(), format, 15)).build(), source, Runnable::run)
+						.join().finishCompile();
+			}
+			if (fill == null) {
+				MetalMC.LOGGER.warn("[selftest] rgb {}: FAIL (fill pipeline did not compile)", format);
+				ok = false;
+				continue;
+			}
+			int usage = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_COPY_SRC;
+			try (GpuTexture drawn = device.createTexture("metalmc selftest rgb drawn " + format, usage, format, SIZE, SIZE, 1, 1);
+					GpuTextureView drawnView = device.createTextureView(drawn);
+					GpuTexture uploaded = device.createTexture("metalmc selftest rgb uploaded " + format, usage, format, SIZE, SIZE, 1, 1);
+					GpuTextureView uploadedView = device.createTextureView(uploaded);
+					GpuSampler sampler = device.createSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST,
+							FilterMode.NEAREST, 1, OptionalDouble.empty())) {
+				List<Target> target = List.of(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, 15), new Vector4f(0, 0, 0, 0),
+						null, want, "drawn (0.25, 0.5, 0.75, 0.125) into " + format));
+				ok &= runCase(device, "rgb drawn " + format, "selftest/color_read", target, true, layout, encoder -> {
+					try (RenderPass pass = encoder.createRenderPass(RenderPassDescriptor.builder(() -> "metalmc selftest rgb fill")
+							.withRenderArea(new RenderPass.RenderArea(0, 0, SIZE, SIZE))
+							.withColorAttachment(drawnView, Optional.<Vector4fc>of(new Vector4f(0, 0, 0, 0))).build())) {
+						pass.setPipeline(fill);
+						pass.draw(3, 1, 0, 0);
+					}
+				}, pass -> pass.setUniform("ColorTex", drawnView, sampler));
+
+				ByteBuffer data = MemoryUtil.memAlloc(SIZE * SIZE * format.blockSize()).order(ByteOrder.LITTLE_ENDIAN);
+				try {
+					for (int i = 0; i < SIZE * SIZE; i++) {
+						for (float v : new float[] { 0.25f, 0.5f, 0.75f }) {
+							switch (format) {
+								case RGB16_FLOAT -> data.putShort(Float.floatToFloat16(v));
+								case RGB32_FLOAT -> data.putFloat(v);
+								default -> data.put((byte) Math.round(v * 255f));
+							}
+						}
+					}
+					data.flip();
+					List<Target> target2 = List.of(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, 15),
+							new Vector4f(0, 0, 0, 0), null, want, "uploaded (0.25, 0.5, 0.75) into " + format));
+					ok &= runCase(device, "rgb uploaded " + format, "selftest/color_read", target2, true, layout,
+							encoder -> encoder.writeToTexture(uploaded, data, 0, 0, 0, 0, SIZE, SIZE), pass -> pass.setUniform("ColorTex", uploadedView, sampler));
+				} finally {
+					MemoryUtil.memFree(data);
+				}
+
+				try (GpuBuffer readback = device.createBuffer(() -> "metalmc selftest rgb readback", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST,
+						(long) SIZE * SIZE * format.blockSize())) {
+					CommandEncoder encoder = device.createCommandEncoder();
+					encoder.copyTextureToBuffer(drawn, readback, 0, () -> {
+					}, 0);
+					GpuFence fence = encoder.createFence();
+					encoder.submit();
+					fence.awaitCompletion(TimeUnit.SECONDS.toNanos(5));
+					fence.close();
+					MetalMC.LOGGER.info("[selftest] rgb read-back {}: no crash (on Metal it is refused, see the warning above)", format);
+				}
+			} catch (Exception e) {
+				MetalMC.LOGGER.warn("[selftest] rgb {}: FAIL ({})", format, e.toString());
+				ok = false;
+			} finally {
+				fill.close();
 			}
 		}
 		return ok;

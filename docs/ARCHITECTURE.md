@@ -59,6 +59,17 @@ Options: MSL 3.0, macOS, native texture buffers, and `FLIP_VERTEX_Y` on vertex s
 are built per attachment-format combination on first use and cached in the native pipeline. A pipeline that
 fails to translate or compile is logged and its draws are skipped (no crash).
 
+## Formats Metal doesn't have
+- **D24_UNORM_S8_UINT** is stored as Depth32Float_Stencil8 (Apple GPUs have no 24-bit depth).
+- **3-component colour formats** (RGB8/16/32, unorm, snorm, int, float) are stored as their RGBA version, with
+  alpha kept at 1 like OpenGL and Vulkan read it: pipelines don't write alpha to them, clears use alpha 1, and
+  `writeToTexture` pads each pixel on the CPU (`MetalFormats`). Not done yet: `copyTextureToBuffer` and
+  `copyBufferToTexture` on them are skipped with one warning (the frontend sizes those buffers for 3
+  components). Texel buffers in these formats stay refused. The game's own OpenGL backend refuses RGB textures
+  altogether, so vanilla never makes them; this is for shader packs.
+- Pipelines with no depth state use an explicit "always pass, no write" depth-stencil state (Metal's debug layer
+  rejects nil).
+
 ## Orientation
 Renderpearl's GL backend (with its clip-control setting) and its Vulkan backend both lay out images with
 clip-space "up" in the last row. Metal does the same thanks to `FLIP_VERTEX_Y`, so render targets, read-backs

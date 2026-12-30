@@ -798,11 +798,27 @@ Findings before starting:
 - Test hook `-Dmetalmc.testIris=true` acts as if Iris were installed (dev runs have none). User: toast and hologram
   look good. The first try showed the toast while the title screen was still fading in; it was seen on the rerun.
 
+### Shader packs phase 0: 3-component formats (2026-12-29)
+- Metal has no RGB pixel formats. `storageFormatFor` (backend.m) maps RGB8/16/32 (unorm, snorm, int, float) to
+  the RGBA version, for textures and render pipelines only (texel buffers stay refused: stride). Alpha stays 1:
+  the pipeline write mask drops alpha for those targets, clears use alpha 1, `writeToTexture` pads each pixel on
+  the CPU with 1 in the format's encoding (`MetalFormats`). `copyTextureToBuffer` / `copyBufferToTexture` on them
+  are skipped with one warning (the frontend sizes those buffers for 3 components; a real copy would overrun).
+- The game's OpenGL backend refuses RGB textures (GlDevice: "format cannot be used to create textures"), so
+  vanilla never makes them; the self-test case is skipped on OpenGL.
+- Self-test case 5 (M6): draw (0.25, 0.5, 0.75, 0.125) into RGB16F/RGB32F/RGB8 -> sampled (0.25, 0.5, 0.75, 1);
+  upload 3-component data -> same; read-back refused without a crash. All OK, also with `MTL_DEBUG_LAYER=1`.
+- `MTL_DEBUG_LAYER=1` found an old bug: pipelines without depth called `setDepthStencilState:nil`, which the debug
+  layer rejects (abort at startup). Now an explicit always-pass/no-write state (`noDepthState`). That crash made
+  the game force OpenGL in run/options.txt; set back to "default" (and fullscreen back on).
+- Seen once: with the game forced to OpenGL, the self-test's "multi-target mixed pass" case failed on OpenGL.
+  It passes on Metal; not looked into (OpenGL is the game's own backend).
+
 ## Next step
 - mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
   clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).
-- Shader packs on Metal: phase 0 left: 3-component formats (RGB16F etc., refused now), more than 16 samplers
-  (argument buffers). Depth textures, comparison samplers and the Iris notice are done.
+- Shader packs on Metal: phase 0 left: more than 16 samplers (argument buffers), buffer copies of RGB textures.
+  Depth textures, comparison samplers, RGB formats and the Iris notice are done.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.
