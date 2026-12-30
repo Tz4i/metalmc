@@ -722,6 +722,11 @@ JNIEXPORT void JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeEncoderClearRegio
         if (depthTex) {
             [enc setDepthStencilState:encoder.backend.clearDepthState];
         }
+        // The encoder may be a merged one that still has the last pipeline's raster state: with back-face culling
+        // the clear triangle (counter-clockwise) was culled, so the region kept its old contents (GUI item atlas).
+        [enc setCullMode:MTLCullModeNone];
+        [enc setTriangleFillMode:MTLTriangleFillModeFill];
+        [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
         [enc setViewport:(MTLViewport){x, y, width, height, 0.0, 1.0}];
         [enc setScissorRect:(MTLScissorRect){(NSUInteger)x, (NSUInteger)y, (NSUInteger)width, (NSUInteger)height}];
         struct {

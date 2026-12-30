@@ -814,6 +814,15 @@ Findings before starting:
 - Seen once: with the game forced to OpenGL, the self-test's "multi-target mixed pass" case failed on OpenGL.
   It passes on Metal; not looked into (OpenGL is the game's own backend).
 
+### Fix: mixed-up item icons in the creative menu (2026-12-29)
+- Seen by the user: in the creative menu (Building Blocks, after scrolling) block icons showed faces of other
+  blocks. Present since 0.2.0 (checked HEAD and v0.2.0 in a worktree); right on OpenGL.
+- Cause: GuiItemAtlas clears a reused slot with a region clear (color + depth 0.0) before drawing the next icon.
+  Our partial clear draws a triangle in the open (merged) render encoder, which still had the last icon
+  pipeline's back-face culling; the clear triangle is counter-clockwise (front faces are clockwise), so it was
+  culled and the slot kept the old icon's depth and colour. Fix: the partial clear sets cull none, fill and no
+  depth bias. User: icons right.
+
 ## Next step
 - mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
   clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).

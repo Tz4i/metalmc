@@ -3,6 +3,7 @@
 ## Next version (not released yet)
 - Multi-draws are sent to Metal in one call each instead of one call per entry (small speed-up, about 1%)
 - 3-component (RGB) texture formats work on Metal (stored as RGBA), for shader packs
+- Fixed: item icons in the GUI (e.g. the creative menu when scrolling) could show parts of other items (since 0.2.0)
 - Fixed: draws without a depth test passed a nil depth state to Metal (Metal's debug layer stopped the game)
 - When Iris is installed, a one-time notice at the title screen explains that Metal is off and how to turn it back on
 
