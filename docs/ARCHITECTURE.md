@@ -16,6 +16,7 @@ SPIR-V) stays Minecraft's; MetalMC implements the backend interfaces underneath 
 | Render pass | `backend/MetalRenderPass.java` | Pipeline, uniforms, vertex/index buffers, scissor, draws |
 | Shaders | `backend/MslTranslator.java` | SPIR-V to Metal Shading Language with SPIRV-Cross |
 | Pipelines | `backend/MetalPipeline.java` | Translates both stages and hands the pipeline description to the native side |
+| Extensions | `backend/MetalExtensions.java` | Metal features renderpearl's API lacks, for code that knows it runs on Metal: comparison (shadow) samplers |
 | Window image | `backend/MetalSurface.java` | Acquire, blit into the drawable, present |
 | Stats | `backend/MetalStats.java` | Per-frame counters and waits, 1 s snapshots for the hologram, a log line in dev |
 | Hologram | `hud/Hologram.java` | Hold H: live stats drawn as a HUD element |

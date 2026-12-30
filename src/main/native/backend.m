@@ -245,9 +245,12 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeTextureViewNew(J
 
 // addressU/V: 0 = REPEAT, 1 = CLAMP_TO_EDGE. min/mag: 0 = NEAREST, 1 = LINEAR. Mip levels are always blended
 // (like the OpenGL backend's *_MIPMAP_LINEAR). maxLod < 0 = no limit.
+static MTLCompareFunction compareFor(int op);   // CompareOp ordinal -> Metal, defined with the pipeline tables
+
+// compareOp: -1 = an ordinary sampler; otherwise a comparison sampler (shadow maps) with that CompareOp ordinal.
 JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEnv *env, jclass cls, jlong backendPtr, jint addressU,
                                                                           jint addressV, jint minFilter, jint magFilter, jint anisotropy,
-                                                                          jfloat maxLod) {
+                                                                          jfloat maxLod, jint compareOp) {
     @autoreleasepool {
         MMCBackend *backend = FROM_JAVA(MMCBackend *, backendPtr);
         MTLSamplerDescriptor *desc = [MTLSamplerDescriptor new];
@@ -260,6 +263,9 @@ JNIEXPORT jlong JNICALL Java_dev_tz4i_metalmc_MetalNative_nativeSamplerNew(JNIEn
         desc.maxAnisotropy = (NSUInteger)MAX(1, MIN(16, anisotropy));
         if (maxLod >= 0) {
             desc.lodMaxClamp = maxLod;
+        }
+        if (compareOp >= 0) {
+            desc.compareFunction = compareFor(compareOp);   // the default (Never) would make sample_compare always 0
         }
         return retainToJava([backend.device newSamplerStateWithDescriptor:desc]);
     }

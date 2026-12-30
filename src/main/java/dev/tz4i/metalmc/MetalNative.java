@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class MetalNative {
 	/** Must match METALMC_ABI_VERSION in metalmc.h. */
-	public static final int ABI_VERSION = 26;
+	public static final int ABI_VERSION = 27;
 
 	private static final String RESOURCE = "/natives/libmetalmc.dylib";
 	private static boolean loaded;
@@ -76,8 +76,9 @@ public final class MetalNative {
 	public static native long nativeTextureViewNew(long texture, int baseMipLevel, int mipLevels);
 
 	/** address 0 = REPEAT, 1 = CLAMP_TO_EDGE; filter 0 = NEAREST, 1 = LINEAR; maxLod < 0 = unlimited. */
+	/** compareOp: -1 for an ordinary sampler, else the CompareOp ordinal of a comparison (shadow) sampler. */
 	public static native long nativeSamplerNew(long backend, int addressU, int addressV, int minFilter, int magFilter, int anisotropy,
-			float maxLod);
+			float maxLod, int compareOp);
 
 	public static native long nativeEncoderCreate(long backend);
 

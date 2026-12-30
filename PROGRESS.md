@@ -91,8 +91,9 @@ with no OpenGL translator. Until then MetalMC stays off when Iris is installed.
      chips (M1/M2) not checked. 3-component formats (RGB8, RGB16, RGB16_FLOAT, RGB32_FLOAT) still refused.
    - ~~Depth sampled as a plain texture~~ checked 2026-12-29 (no code change needed): D32_FLOAT, D32_FLOAT_S8_UINT,
      D24_UNORM_S8_UINT and D16_UNORM read back right through texture() and texelFetch() (self-test case 3, M6).
-   - Comparison samplers (shadow maps): renderpearl's createSampler has no compare option and vanilla never uses
-     them, so they need a MetalMC-side factory for the future Iris backend. Next.
+   - ~~Comparison samplers (shadow maps)~~ done 2026-12-29: renderpearl's createSampler has no compare option, so
+     `MetalExtensions.createComparisonSampler(..., CompareOp)` makes them (native compareFunction, ABI 27). Self-test
+     case 4: sampler2DShadow on all four depth formats, nearest and linear, right on the M6.
    - Better message when Iris is installed.
 1. **Test ReShader (days):** Pumice, then BSL and Complementary Reimagined. Fix MetalMC gaps, compare FPS with
    Vulkan.

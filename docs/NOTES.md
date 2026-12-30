@@ -779,11 +779,22 @@ Findings before starting:
   default is Never, so sample_compare would return 0 = always shadowed). Plan: a MetalMC-side factory with a
   CompareOp (ABI bump), Metal-only self-test case with sampler2DShadow, references below/above the stored depth.
 
+### Shader packs phase 0: comparison samplers (2026-12-29), Apple M6
+- `MetalExtensions` (public, backend package): `isActive()` and `createComparisonSampler(u, v, min, mag, CompareOp)`,
+  for code that knows it runs on Metal (self-test now, a shader-pack backend later). MetalSampler carries an
+  optional CompareOp; nativeSamplerNew takes a compare ordinal (-1 = none) and sets compareFunction (ABI 27).
+- The frontend passes sampler objects through untouched (checked with javap), so the sampler binds with the normal
+  RenderPass.setUniform.
+- Self-test case 4 (Metal only): sampler2DShadow, references 0.25 / 0.5 against a stored 0.375, LESS_THAN_OR_EQUAL:
+  (1, 0) for D32, D32S8, D24S8, D16 with nearest, and D32 with linear filtering. (1, 0) can't come from a missing
+  compare function (Never gives 0, 0), so the compare really applies.
+- Not covered yet: real PCF across depth edges (the test texture is one depth value), cube shadow maps.
+
 ## Next step
 - mc26.3: 0.2.1 released on GitHub 2026-12-29, waiting for Modrinth's moderation. 26.6 leftover: folding the OIT
   clear passes (GPU side, only with Improved Transparency). Multi-draw batching is done (about 1%).
-- Shader packs on Metal: phase 0 groundwork continues (PROGRESS.md): depth as a plain texture is checked;
-  comparison samplers (shadow maps) next, through a MetalMC-side factory, checked by the self-test.
+- Shader packs on Metal: phase 0 left: more than 16 samplers (argument buffers), 3-component formats, a better
+  message when Iris is installed. Depth textures and comparison samplers are done.
 - OpenGL mods on Metal (Zink): paused after step 3 until there is a specific GL-calling mod to make work. Then
   step 4 (GPU sync, CPU wait first). Iris was dropped from this roadmap.
 - mc1.20.1: fixes only.

@@ -21,6 +21,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
@@ -45,6 +46,7 @@ import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryUtil;
 
 import dev.tz4i.metalmc.MetalMC;
+import dev.tz4i.metalmc.backend.MetalExtensions;
 
 /**
  * Development self-test for render passes with many color targets (shader-pack groundwork). Runs once when the
@@ -59,6 +61,9 @@ import dev.tz4i.metalmc.MetalMC;
  * 3. Depth read as a plain texture (shadow maps, depth-based effects): a depth texture of each depth format is cleared
  *    to 0.375, then sampled in a second pass with texture() (nearest sampler) and texelFetch() into an RGBA32_FLOAT
  *    target. Vanilla never samples a real depth texture, so this is the only check of that path.
+ * 4. Comparison (shadow) sampling, Metal only: the same depth textures read with sampler2DShadow through
+ *    MetalExtensions.createComparisonSampler (LESS_THAN_OR_EQUAL) with references 0.25 and 0.5 against the stored
+ *    0.375: expected 1 and 0, with nearest and with linear filtering.
  */
 public final class SelfTest {
 	private static final int SIZE = 4;
@@ -140,6 +145,17 @@ public final class SelfTest {
 			}
 			""";
 
+	private static final String FRAGMENT_SHADOW = """
+			#version 330
+			#extension GL_ARB_separate_shader_objects : require
+			uniform sampler2DShadow ShadowTex;
+			layout(location = 0) out vec4 o0;
+			void main() {
+			    vec2 uv = gl_FragCoord.xy / vec2(textureSize(ShadowTex, 0));
+			    o0 = vec4(texture(ShadowTex, vec3(uv, 0.25)), texture(ShadowTex, vec3(uv, 0.5)), 0.0, 1.0);
+			}
+			""";
+
 	private static Identifier id(String path) {
 		return Identifier.fromNamespaceAndPath(MetalMC.MOD_ID, path);
 	}
@@ -154,6 +170,7 @@ public final class SelfTest {
 				case "selftest/mixed" -> FRAGMENT_MIXED;
 				case "selftest/all8" -> FRAGMENT_ALL8;
 				case "selftest/depth_read" -> FRAGMENT_DEPTH_READ;
+				case "selftest/shadow" -> FRAGMENT_SHADOW;
 				default -> null;
 			};
 		}
@@ -216,6 +233,12 @@ public final class SelfTest {
 		timeUploads(device);
 		MetalMC.LOGGER.info("[selftest] multi-target mixed pass: {}", ok ? "ALL OK" : "FAILED (see lines above)");
 		MetalMC.LOGGER.info("[selftest] depth sampled as a texture: {}", depthOk ? "ALL OK" : "FAILED (see lines above)");
+		if (MetalExtensions.isActive()) {
+			boolean shadowOk = shadowSampling(device);
+			MetalMC.LOGGER.info("[selftest] comparison (shadow) sampling: {}", shadowOk ? "ALL OK" : "FAILED (see lines above)");
+		} else {
+			MetalMC.LOGGER.info("[selftest] comparison (shadow) sampling: skipped (needs the Metal backend)");
+		}
 	}
 
 	/** Case 3: each depth format cleared to 0.375, then read back through texture() and texelFetch(). */
@@ -235,6 +258,35 @@ public final class SelfTest {
 						encoder -> encoder.clearDepthTexture(texture, depth), pass -> pass.setUniform("DepthTex", view, sampler));
 			} catch (Exception e) {
 				MetalMC.LOGGER.warn("[selftest] depth read {}: FAIL ({})", format, e.toString());
+				ok = false;
+			}
+		}
+		return ok;
+	}
+
+	/** Case 4: sampler2DShadow, references 0.25 and 0.5 against a stored 0.375 with LESS_THAN_OR_EQUAL: 1 and 0. */
+	private static boolean shadowSampling(GpuDevice device) {
+		final float depth = 0.375f;
+		BindGroupLayout layout = BindGroupLayout.builder().withUniform("ShadowTex", UniformType.COMBINED_IMAGE_SAMPLER).build();
+		boolean ok = true;
+		record Variant(GpuFormat format, FilterMode filter) {
+		}
+		List<Variant> variants = List.of(new Variant(GpuFormat.D32_FLOAT, FilterMode.NEAREST), new Variant(GpuFormat.D32_FLOAT_S8_UINT, FilterMode.NEAREST),
+				new Variant(GpuFormat.D24_UNORM_S8_UINT, FilterMode.NEAREST), new Variant(GpuFormat.D16_UNORM, FilterMode.NEAREST),
+				new Variant(GpuFormat.D32_FLOAT, FilterMode.LINEAR));
+		for (Variant v : variants) {
+			String what = v.format() + " " + v.filter();
+			try (GpuTexture texture = device.createTexture("metalmc selftest shadow " + v.format(),
+					GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, v.format(), SIZE, SIZE, 1, 1);
+					GpuTextureView view = device.createTextureView(texture);
+					GpuSampler sampler = MetalExtensions.createComparisonSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, v.filter(),
+							v.filter(), CompareOp.LESS_THAN_OR_EQUAL)) {
+				List<Target> target = List.of(new Target(new ColorTargetState(Optional.empty(), GpuFormat.RGBA32_FLOAT, 15),
+						new Vector4f(0.5f, 0.5f, 0.5f, 0.5f), null, new float[] { 1f, 0f, 0f, 1f }, "ref 0.25 / 0.5 vs 0.375, " + what));
+				ok &= runCase(device, "shadow " + what, "selftest/shadow", target, true, layout, encoder -> encoder.clearDepthTexture(texture, depth),
+						pass -> pass.setUniform("ShadowTex", view, sampler));
+			} catch (Exception e) {
+				MetalMC.LOGGER.warn("[selftest] shadow {}: FAIL ({})", what, e.toString());
 				ok = false;
 			}
 		}

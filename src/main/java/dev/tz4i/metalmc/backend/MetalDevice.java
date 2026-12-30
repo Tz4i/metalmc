@@ -42,6 +42,7 @@ public final class MetalDevice implements GpuDeviceBackend {
 		this.backend = backend;
 		this.deviceInfo = buildDeviceInfo(nativeInfo);
 		this.encoder = new MetalCommandEncoder(this);
+		MetalExtensions.device = this;
 	}
 
 	long backend() {
